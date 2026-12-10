@@ -1,0 +1,71 @@
+# Manuscript settings. The exact SRMR normalization constant is absent from
+# the manuscript; set reward.srmr_max to the value from the original runs.
+seed: 42
+device: auto
+
+audio:
+  sample_rate: 16000
+  n_fft: 512
+  win_length: 512       # 32 ms at 16 kHz
+  hop_length: 256       # 50% hop
+  eps: 1.0e-8
+
+rir:
+  filter_lengths: [4096, 8192, 16384, 32768]
+  rt60_min: 0.1
+  rt60_max: 1.5
+  source_distance_min: 1.0
+  source_distance_max: 8.0
+  absorption_min: 0.1
+  absorption_max: 0.7
+  image_source_order: 40  # Explicit in onset diagnostic; confirm for main grid.
+  fade_ms: 10.0
+  onset_alignment: preserve
+
+optimization:
+  episode_seconds: 0.5
+  steps_per_episode: 15
+  rho: 1.0
+  eta: 0.005
+  clip_fraction: 0.1
+  projection_eps: 1.0e-12
+  rec_weight: 1.0
+  lpc_weight: 0.15
+  lpc_order: 10
+  lpc_eps: 1.0e-8
+
+policy:
+  rir_pool_bins: 256
+  encoder_hidden: 512
+  head_hidden: 128
+  action_bins: 128       # Fixed compact action bins; underspecified in paper.
+  action_std: 0.01
+  learning_rate: 0.0002
+  max_grad_norm: 0.5
+  gamma: 0.99
+  gae_lambda: 0.95
+  entropy_coef: 0.01
+  critic_coef: 0.5       # Implementation choice; confirm original code.
+  update_epochs: 1       # Implementation choice; confirm original code.
+  normalize_advantage: false  # Implementation choice; confirm original code.
+
+reward:
+  alpha_srmr: 0.60
+  beta_lpc: 0.15
+  beta_rec: 0.25
+  shaping_kappa: 0.1
+  srmr_backend: srmrpy
+  srmr_max: null          # MUST be set before paper experiments.
+  srmr_fast: true
+  srmr_normalized: false
+  low_energy_fraction: 0.10
+  inverse_floor: 1.0e-6
+
+simulation:
+  rooms: 50
+  random_seeds: [42, 123, 456]
+  width_range_m: [3.0, 40.0]
+  depth_range_m: [2.5, 25.0]
+  height_range_m: [2.0, 15.0]
+  max_room_attempts: 100
+  common_full_rir_for_support_study: false

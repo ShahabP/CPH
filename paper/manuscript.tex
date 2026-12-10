@@ -1,0 +1,2312 @@
+\documentclass[11pt,a4paper]{article}
+
+%==========================================================================
+% Packages and formatting
+%==========================================================================
+\usepackage[margin=25mm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{multirow}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds}
+\usepackage{pgfplots}
+\usepgfplotslibrary{groupplots}
+\pgfplotsset{compat=1.18}
+\setlength{\emergencystretch}{1.5em}
+
+\newcommand{\drr}{\mathrm{DRR}}
+\newcommand{\rtsixty}{\mathrm{RT}_{60}}
+
+% Include a figure when its source file is available. The placeholder
+% keeps the manuscript compilable when a figure has not yet been supplied.
+\newcommand{\maybeincludegraphics}[3][]{%
+  \IfFileExists{#2}{\includegraphics[#1]{#2}}{%
+    \PackageWarning{Neural-Exp}{Figure file `#2' not found; placeholder inserted}%
+    \fbox{\parbox[c][#3][c]{0.8\linewidth}{\centering
+      Missing figure file: \texttt{\detokenize{#2}}}}}%
+}
+
+%==========================================================================
+% Title and authors
+%==========================================================================
+\title{Physics-Informed Test-Time Reinforcement Learning\\
+for Blind Single-Channel Speech Dereverberation}
+
+\author{
+Shahab Pasha\textsuperscript{1} and Christian Ritz\textsuperscript{2}
+\thanks{Corresponding author: Shahab Pasha (e-mail: shahab.pasha@uwa.edu.au).}
+\\[2pt]
+\small
+\textsuperscript{1}University of Western Australia, Perth, WA 6009, Australia\\
+\textsuperscript{2}University of Wollongong, Wollongong, NSW 2522, Australia
+}
+
+\begin{document}
+\maketitle
+
+%==========================================================================
+\begin{abstract}
+Blind single-channel speech dereverberation is an ill-posed inverse
+problem because neither the clean speech nor the room impulse
+response (RIR) is observed. This paper presents Neural-Exp, a
+physics-informed test-time reinforcement learning framework for
+estimating an utterance-specific RIR directly from reverberant speech.
+Unlike approaches that rely on paired clean--reverberant training
+data or an offline pretrained enhancement model, Neural-Exp adapts
+online using only the observed utterance. The method initializes the
+unknown filter with an exponential-decay prior whose rate is
+determined by a blind reverberation-time estimate. A four-head policy
+proposes bounded residual updates over four fixed lag intervals,
+which are combined with projected-gradient refinement of a
+differentiable test-time objective. Online adaptation is guided by
+a non-intrusive reward combining the speech-to-reverberation
+modulation energy ratio (SRMR), re-reverberation consistency, and
+linear-prediction residual concentration. Candidate filters are
+selected using normalized SRMR and applied through regularized
+inverse filtering.
+
+On a simulated TIMIT benchmark comprising 100 utterances, 50
+image-source rooms, four filter lengths, and three random seeds,
+Neural-Exp achieves mean DRR, PESQ, and STOI scores of 8.5\,dB,
+2.32, and 0.69, respectively. These results are numerically
+comparable to, and slightly higher than, those of the evaluated
+classical and unsupervised baselines. Relative to BUDDy, the
+strongest non-oracle baseline, the improvements are 0.4\,dB in
+DRR, 0.08 in PESQ, and 0.02 in STOI; their statistical significance
+has not been established. An indicative timing run gives a
+real-time factor (RTF) of 0.9, compared with 6.2 for BUDDy.
+Ablations provide preliminary evidence regarding initialization,
+temporal partitioning, reward components, and the hybrid update,
+although they do not isolate the contribution of policy learning
+from stochastic exploration.
+
+The primary contribution is methodological: blind single-channel
+dereverberation is formulated as the online estimation and
+refinement of an explicit latent RIR, without offline speech-model
+pretraining. The evaluation is limited to simulated rooms, and
+RIR-onset alignment, reward scaling, policy-learning controls,
+statistical uncertainty, and several implementation details remain
+limitations requiring further investigation.
+\end{abstract}
+
+\noindent\textbf{Index Terms---}
+room impulse response, blind dereverberation, reinforcement learning,
+test-time optimization, speech enhancement
+
+%==========================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Room reverberation degrades speech quality and intelligibility and
+can impair downstream tasks such as automatic speech recognition
+~\cite{yoshioka2012making}. Recovering a dry signal from a single
+reverberant recording is intrinsically ill-posed~\cite{nakatani2003blind},
+particularly in the blind setting, where neither the clean speech nor
+the room impulse response (RIR) is available. Classical methods,
+including spectral subtraction~\cite{boll1979suppression,lebart2001new},
+statistical enhancement~\cite{lim1979enhancement}, weighted prediction
+error (WPE)~\cite{nakatani2010speech}, and adaptive filtering
+~\cite{haykin2008adaptive}, rely on assumptions about speech,
+the acoustic channel, or reverberation statistics. Supervised
+deep networks trained on paired clean--reverberant data can
+perform well~\cite{han2015learning,pandey2021dense}, but their
+performance may degrade under train--test mismatch
+~\cite{wang2025systematic,wang2018overview}.
+
+Test-time training and unsupervised adaptation offer alternative
+strategies when paired data are unavailable or mismatched
+~\cite{sun2020test}. Zero-shot personalization adapts pretrained
+models at inference time~\cite{kim2024zeroshot}, while generative
+approaches such as BUDDy jointly estimate speech and room acoustics
+using a learned speech prior~\cite{moliner2024buddy}. Diffusion
+models have also been investigated for unsupervised speech
+enhancement~\cite{saito2023unsupervised,richter2023speech}.
+These approaches demonstrate the potential of blind and
+unsupervised dereverberation, but commonly rely on pretrained
+speech models to provide prior information about clean speech.
+
+This paper investigates a complementary approach based on the
+explicit estimation and optimization of an utterance-specific
+latent RIR at test time. Neural-Exp is a physics-informed
+test-time reinforcement learning (RL) framework that operates
+directly on the unknown acoustic filter rather than predicting
+clean speech using an offline pretrained enhancement model.
+Optimization and candidate selection rely solely on the
+reverberant observation; no clean reference, known RIR, or
+paired training data is required. Both the policy and value
+parameters are initialized and adapted online for each utterance.
+
+The method begins with an exponential-decay RIR prior whose
+decay rate is determined by a blind reverberation-time estimate.
+The utterance is divided into consecutive optimization episodes,
+while a single latent RIR is refined and carried across episodes.
+Within each episode, a stochastic four-head policy proposes
+bounded residual updates over fixed lag intervals. These
+proposals are combined with projected-gradient steps on a
+differentiable test-time objective. Regularized inverse filtering
+produces the speech estimate, while an unsupervised reward
+combining SRMR, re-reverberation consistency, and
+linear-prediction (LP) residual concentration guides online
+adaptation. The lag intervals provide a structured
+parameterization of the filter; they are not assumed to
+correspond directly to direct, early, late, and tail acoustic
+components unless the RIRs are consistently onset-aligned.
+
+The principal contributions are as follows:
+\begin{itemize}[leftmargin=*,itemsep=2pt]
+
+  \item \textbf{Blind test-time RIR estimation.}
+  Single-channel dereverberation is formulated as an
+  utterance-specific inverse problem in which the latent RIR
+  is estimated solely from reverberant speech, without paired
+  data, clean references, known RIRs, or an offline pretrained
+  enhancement model.
+
+  \item \textbf{Physics-informed initialization and structured refinement.}
+  An exponential-decay prior guided by a blind $T_{60}$ estimate
+  is combined with a four-head policy that proposes bounded
+  residual updates over fixed lag intervals, together with
+  projected-gradient refinement.
+
+  \item \textbf{Non-intrusive online optimization.}
+  An unsupervised reward based on SRMR, re-reverberation
+  consistency, and LP residual concentration guides policy
+  adaptation and candidate selection. Intrusive speech-quality
+  metrics are reserved for evaluation.
+
+  \item \textbf{Empirical characterization.}
+  The method is evaluated across simulated rooms, utterances,
+  filter lengths, and random seeds, and compared with classical
+  and learning-based baselines. The results provide a descriptive
+  characterization of its performance rather than evidence of
+  statistically significant superiority. A reproducibility
+  appendix documents the available experimental settings and
+  unresolved implementation details.
+
+\end{itemize}
+
+The study therefore focuses on a blind, per-utterance approach
+to acoustic-filter estimation that avoids dependence on offline
+speech-model pretraining. The reported results characterize
+the method under the simulated conditions considered here;
+broader generalization remains an open question.
+
+\emph{Paper organization.}
+Section~\ref{sec:related} reviews related work.
+Section~\ref{sec:method} presents the signal model, episode
+structure, exponential prior, inverse filtering, reward, and
+online policy optimization.
+Section~\ref{sec:eval} describes the reference methods,
+selection rule, and evaluation metrics.
+Section~\ref{sec:setup} details the simulated data and
+experimental protocol.
+Section~\ref{sec:results} presents the quantitative comparisons,
+room-wise results, filter-support analysis, ablations, and
+alignment diagnostics.
+Section~\ref{sec:discussion} discusses the findings and
+limitations, and Section~\ref{sec:conclusion} concludes
+the paper.
+Appendix~\ref{app:repro} provides the reproducibility details.
+
+%==========================================================================
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Classical and statistical dereverberation.}
+Spectral-subtraction methods estimate the power spectral density
+of late reverberation under an exponential-decay model and
+subtract it from the observed spectrum
+~\cite{boll1979suppression,lebart2001new,polack1988transmission}.
+Statistical Wiener-type enhancement~\cite{lim1979enhancement}
+treats the late reverberant tail as slowly varying noise.
+Linear-prediction approaches, particularly WPE~\cite{nakatani2010speech},
+estimate late reverberation from delayed short-time Fourier
+transform (STFT) frames by alternating between speech-variance
+and prediction-filter estimation~\cite{drude2018narawpe}.
+Time-domain adaptive filters~\cite{haykin2008adaptive}
+generally require a desired response, which is unavailable
+in the blind setting.
+
+\paragraph{Supervised enhancement.}
+Deep networks that map reverberant spectra or waveforms to
+clean speech~\cite{han2015learning,pandey2021dense} can
+achieve strong performance under matched conditions.
+However, their effectiveness may be reduced by mismatches
+in room acoustics, noise conditions, or speaker populations
+~\cite{wang2025systematic,wang2018overview}.
+Although such methods provide an effective data-driven
+alternative to classical enhancement, their reliance on
+paired training data motivates the investigation of
+unsupervised and test-time approaches.
+
+\paragraph{Unsupervised, generative, and test-time approaches.}
+Test-time training adapts a model to individual inputs
+using a self-supervised objective~\cite{sun2020test},
+while zero-shot personalization extends this principle
+to speech enhancement~\cite{kim2024zeroshot}.
+RemixIT uses a teacher--student procedure to self-train
+on bootstrapped mixtures without requiring clean
+in-domain targets~\cite{tzinis2022remixit}.
+Diffusion-based methods employ learned clean-speech
+priors~\cite{richter2023speech,saito2023unsupervised}
+or jointly infer speech and room acoustics, as in
+BUDDy~\cite{moliner2024buddy}.
+
+BUDDy is particularly relevant to this work because it
+addresses blind dereverberation through joint estimation
+of speech and the acoustic response without requiring
+a measured RIR. However, it relies on a pretrained
+generative speech prior and iterative diffusion sampling.
+Neural-Exp investigates a complementary strategy:
+explicit RIR estimation and refinement at test time,
+initialized using a blind $T_{60}$ estimate and guided
+by signal-based online objectives, without an offline
+pretrained speech model.
+
+The architecture of BUDDy is illustrated in
+Fig.~\ref{fig:buddy_architecture}. It combines a pretrained
+generative speech prior with iterative acoustic-model
+optimization, using compressed-STFT measurement consistency
+to jointly estimate speech and room acoustics.
+
+%==========================================================================
+% Standalone BUDDy architecture
+%==========================================================================
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  blk/.style={
+    draw, rounded corners=2pt, align=center,
+    minimum height=13mm, text width=35mm,
+    font=\scriptsize, inner sep=3pt, fill=orange!8
+  },
+  smallblk/.style={
+    draw, rounded corners=2pt, align=center,
+    minimum height=11mm, text width=35mm,
+    font=\scriptsize, inner sep=3pt, fill=gray!8
+  },
+  arr/.style={-{Latex[length=1.8mm]}, thick},
+  darr/.style={-{Latex[length=1.8mm]}, thick, dashed},
+  lbl/.style={font=\tiny, fill=white, inner sep=1.5pt}
+]
+
+%--------------------------------------------------------------------------
+% Input and initialization
+%--------------------------------------------------------------------------
+
+\node[blk] (input) at (0,0)
+  {Reverberant speech\\
+   $\mathbf y$};
+
+\node[blk] (wpe) at (4.0,0)
+  {WPE-based speech initialization\\
+   $\mathbf x_{\mathrm{init}}$\\
+   5 iterations; 50-frame filter};
+
+\node[blk] (init) at (8.0,0)
+  {Initialize diffusion and acoustic variables\\
+   Noisy speech $\mathbf x_N$\\
+   Subband RIR parameters $\boldsymbol\psi_N$};
+
+%--------------------------------------------------------------------------
+% Main diffusion and posterior estimation
+%--------------------------------------------------------------------------
+
+\node[blk] (score) at (12.0,0)
+  {Pretrained unconditional NCSN++M\\
+   clean-speech score model\\
+   $\nabla_{\mathbf x}\log p_t(\mathbf x)$};
+
+\node[blk] (diff) at (16.0,0)
+  {Posterior score correction\\
+   and reverse-diffusion update\\
+   $\mathbf x_n\rightarrow\mathbf x_{n-1}$};
+
+%--------------------------------------------------------------------------
+% Observation and acoustic model
+%--------------------------------------------------------------------------
+
+\node[smallblk] (obs) at (4.0,-3.0)
+  {Compressed-STFT observation\\
+   $\mathbf Y_c=|\operatorname{STFT}(\mathbf y)|^{2/3}$};
+
+\node[smallblk] (rir) at (8.0,-3.0)
+  {Structured subband RIR model\\
+   $A'_{n,b}=w_b e^{-\alpha_b n}$\\
+   Free subband phases};
+
+\node[blk] (cons) at (12.0,-3.0)
+  {Measurement-consistency likelihood\\
+   Speech--RIR reconstruction error\\
+   $\mathcal L_{\mathrm{meas}}(\mathbf y,\mathbf x,\boldsymbol\psi)$};
+
+\node[blk] (rirup) at (16.0,-3.0)
+  {RIR parameter optimization\\
+   Adam; 10 inner iterations\\
+   Minimum-phase projection\\
+   Unit direct-path constraint};
+
+%--------------------------------------------------------------------------
+% Final output
+%--------------------------------------------------------------------------
+
+\node[blk] (output) at (12.0,-6.0)
+  {Estimated dereverberated speech\\
+   $\widehat{\mathbf x}_0$};
+
+\node[blk] (hout) at (16.0,-6.0)
+  {Estimated room impulse response\\
+   $\widehat{\mathbf h}$};
+
+%--------------------------------------------------------------------------
+% Forward signal flow
+%--------------------------------------------------------------------------
+
+\draw[arr] (input) -- (wpe);
+\draw[arr] (wpe) -- (init);
+\draw[arr] (init) -- (score);
+\draw[arr] (score) -- (diff);
+
+% Measurement branch
+\draw[arr] (input.south) |- (obs.west);
+\draw[arr] (obs) -- (rir);
+\draw[arr] (rir) -- (cons);
+
+% Diffusion and RIR estimation
+\draw[arr] (diff.south) --
+  node[lbl,right]{speech candidate $\mathbf x_{n-1}$}
+  (rirup.north);
+
+\draw[arr] (cons) -- (rirup);
+
+% Measurement likelihood contributes to posterior correction
+\draw[darr] (cons.north) |-
+  node[lbl,pos=0.80,above]{measurement-likelihood information}
+  (diff.south west);
+
+% RIR feedback into the next diffusion step
+\draw[darr] (rirup.east) -- ++(0.85,0)
+  |- node[lbl,pos=0.25,right]{updated $\boldsymbol\psi$}
+  ([yshift=-4mm]diff.east);
+
+% Output paths
+\draw[arr] (diff.south east) |- (output.north);
+\draw[arr] (rirup.south) -- (hout.north);
+
+%--------------------------------------------------------------------------
+% Iterative optimization boundary
+%--------------------------------------------------------------------------
+
+\begin{scope}[on background layer]
+  \node[
+    draw=orange!65!black,
+    dashed,
+    rounded corners=4pt,
+    fill=orange!3,
+    inner sep=7mm,
+    fit=(score)(diff)(rir)(cons)(rirup),
+    label={[font=\scriptsize,anchor=north west]
+      north west:Joint speech--RIR estimation during reverse diffusion}
+  ] {};
+\end{scope}
+
+\end{tikzpicture}%
+}
+
+\caption{
+Architecture of BUDDy for blind single-channel speech
+dereverberation. A WPE-based initialization provides the initial
+speech estimate, while a pretrained unconditional NCSN++M
+score model supplies the clean-speech prior. During reverse
+diffusion, posterior-score correction incorporates compressed-STFT
+measurement consistency. In parallel, a structured multi-band
+exponential-decay RIR model is refined using Adam at each
+diffusion step, subject to its acoustic parameter constraints.
+The iterative procedure jointly estimates the dereverberated
+speech and the room impulse response. The implementation
+uses the authors' pretrained clean-speech model and does not
+require a measured RIR or clean reference during inference
+\cite{moliner2024buddy}.
+}
+\label{fig:buddy_architecture}
+\end{figure*}
+
+\paragraph{Reinforcement learning with physical structure.}
+Neural-Exp employs an on-policy actor--critic with
+generalized advantage estimation (GAE)~\cite{schulman2016gae}
+and reward shaping~\cite{ng1999policy} to optimize an
+utterance-specific acoustic filter. The policy proposes
+bounded residual updates over fixed lag intervals, which
+are combined with a gradient step on a differentiable
+test-time objective. The experiments compare the hybrid
+procedure with RL-only and gradient-only variants.
+However, they do not include frozen- or randomized-policy
+controls. Consequently, the results characterize the
+hybrid optimization procedure without isolating the
+causal contribution of learned policy parameters.
+
+%==========================================================================
+\section{Proposed Method}
+\label{sec:method}
+
+Figure~\ref{fig:framework} provides an overview of Neural-Exp,
+while Algorithm~\ref{alg:neuralexp_online} summarizes its
+episode-wise optimization procedure. The framework combines
+physics-informed RIR initialization, structured policy-based
+updates, and gradient refinement. The corresponding numerical
+settings are summarized in Table~\ref{tab:hyper}
+(Appendix~\ref{app:repro}).
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  blk/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, minimum width=34mm, font=\scriptsize, inner sep=3pt, fill=gray!8},
+  smallblk/.style={draw, rounded corners=2pt, align=center, minimum height=6mm, minimum width=28mm, font=\scriptsize, inner sep=2pt, fill=white},
+  arr/.style={-{Latex[length=1.8mm]}, thick},
+  darr/.style={-{Latex[length=1.8mm]}, thick, dashed},
+  lbl/.style={font=\tiny, inner sep=1pt}
+]
+  \node[blk] (y)    at (0,0)     {Reverberant\\utterance $y$};
+  \node[blk] (rt)   at (4.2,0)   {Blind $\widehat{\mathrm{RT}}_{60}$\\estimator};
+  \node[blk] (init) at (8.4,0)   {Exponential prior\\$\mathbf h^{(1,1)}=\mathcal I(L)$};
+  \node[smallblk] (st) at (8.4,-1.5) {state $s^{(e,k)}=(\mathbf h^{(e,k)},\phi(\mathbf y^{(e)}))$};
+  \node[blk] (pol)  at (8.4,-3.0) {Four-head policy\\$\boldsymbol\delta\sim\pi_\theta(\cdot\mid s)$};
+  \node[blk] (grad) at (8.4,-4.6) {Gradient direction\\$-\eta\nabla_{\mathbf h}\mathcal L_{\mathrm{TTO}}$};
+  \node[blk] (upd)  at (12.6,-3.8) {Clip, add, project\\$\Pi_{\mathcal C}$ (Eq.~\ref{eq:step})};
+  \node[blk] (inv)  at (12.6,-6.2) {Regularized inverse\\filtering $\widehat x$ (Eq.~\ref{eq:wiener})};
+  \node[blk] (rew)  at (8.4,-6.2)  {Shaped reward $r'$:\\SRMR, $\mathcal L_{\mathrm{rec}}$, $S_{\mathrm{lpc}}$};
+  \node[blk] (upg)  at (4.2,-6.2)  {Actor--critic\\update (GAE)};
+  \node[blk] (sel)  at (8.4,-8.1)  {Episode-SRMR iterate\\selection (Eq.~\ref{eq:select})};
+  \node[blk] (out)  at (12.6,-8.1) {Output $\mathbf h^\star,\ \widehat x^\star$};
+  \draw[arr] (y) -- (rt);
+  \draw[arr] (rt) -- (init);
+  \draw[arr] (init) -- (st);
+  \draw[arr] (st) -- (pol);
+  \draw[arr] (pol.east) -- ++(1.1,0) |- ([yshift=2mm]upd.west);
+  \draw[arr] (grad.east) -- ++(1.1,0) |- ([yshift=-2mm]upd.west);
+  \draw[arr] (upd) -- (inv);
+  \draw[arr] (inv) -- (rew);
+  \draw[arr] (rew) -- (upg);
+  \draw[arr] (upg.north) |- (pol.west);
+  \draw[arr] (rew) -- (sel);
+  \draw[arr] (sel) -- (out);
+  \draw[darr] (y.south) |- node[lbl, pos=0.25, left]{$\phi(\mathbf y^{(e)})$} (st.west);
+  \draw[darr] (upd.north) |- node[lbl, pos=0.75, above]{carry $\mathbf h^{(e,k+1)}$} (st.east);
+  \begin{scope}[on background layer]
+    \node[draw, dashed, rounded corners=4pt, fill=blue!3, inner sep=6mm,
+          fit=(st)(pol)(grad)(upd)(inv)(rew)(upg),
+          label={[font=\scriptsize, anchor=north west]north west:Episode $e$, steps $k=1,\ldots,K_e$}] (loop) {};
+  \end{scope}
+\end{tikzpicture}}
+\caption{Overview of Neural-Exp. An RT60-informed exponential prior initializes the filter, which is refined across episodes. At each step, a four-head policy and a gradient direction jointly update the filter before projection onto the causal unit-norm set. Regularized inverse filtering produces the speech estimate, and a non-intrusive reward drives the actor--critic update. Clean references and reference RIRs are not used during optimization or selection. The four policy regions are fixed lag intervals; interpreting them as direct and reflected components requires consistent RIR-onset alignment.}
+\label{fig:framework}
+\end{figure*}
+
+\subsection{Signal model and episode-wise optimization}
+\label{sec:model}
+
+The observed reverberant signal is modelled as
+\begin{equation}
+  y[n]=(x*h)[n]+v[n],
+  \label{eq:model}
+\end{equation}
+where $x[n]$ denotes clean speech, $h[n]$ is an unknown
+causal RIR of length $L$, $v[n]$ represents additive noise,
+and $*$ denotes linear convolution. The filter length $L$
+is specified by the practitioner rather than inferred
+from the observation. In the simulations, the reference
+RIR is truncated to the same length, ensuring that the
+estimated and reference filters have equal support.
+For real recordings, however, any acoustic response beyond
+the selected support remains unmodelled. The blind RT60
+estimate used to initialize the prior is computed from
+the reverberant observation and is independent of $L$.
+
+The utterance is divided into episodes of nominal duration
+$T_{\mathrm{ep}}=0.5\,\mathrm{s}$. Each episode contains the
+current block and the preceding $L-1$ samples as left context
+for overlap-save convolution. The number of episodes is
+\begin{equation}
+  E=\left\lceil\frac{T_{\mathrm{utt}}}{T_{\mathrm{ep}}}\right\rceil,
+\end{equation}
+where $T_{\mathrm{utt}}$ is the utterance duration. Each
+episode contains $K_e=15$ inner optimization steps.
+At step $k$ of episode $e$, the state is
+\begin{equation}
+  s^{(e,k)}=
+  \left(\mathbf{h}^{(e,k)},\phi(\mathbf{y}^{(e)})\right),
+  \label{eq:state}
+\end{equation}
+where $\phi(\mathbf{y}^{(e)})$ is a log-magnitude STFT
+representation computed using a 32-ms Hann window, 50\% hop,
+and 512-point FFT at $f_s=16$\,kHz. Magnitudes are
+normalized by the per-episode mean.
+
+The action is a residual RIR update partitioned into
+$M=4$ non-overlapping lag regions:
+\begin{equation}
+  \boldsymbol{\delta}^{(e,k)}=
+  \sum_{m=1}^{M}\mathbf{M}_m\odot\boldsymbol{\delta}^{(e,k)}_m,
+  \qquad
+  \sum_{m=1}^{M}\mathbf{M}_m=\mathbf{1},
+  \label{eq:action}
+\end{equation}
+where $\odot$ denotes element-wise multiplication.
+The masks partition the absolute lag axis into
+$[0,5)$\,ms, $[5,50)$\,ms, $[50,200)$\,ms, and
+$[200\,\mathrm{ms},L/f_s)$. These boundaries remain
+fixed for all filter lengths and define temporal
+parameterization regions rather than confirmed acoustic
+components. In particular, interpreting the first region
+as the direct-path component requires consistent RIR-onset
+alignment. Since the simulated source--receiver distances
+can produce free-field propagation delays exceeding
+5\,ms, whether these delays are retained or compensated
+for in the actual RIRs requires verification
+(Section~\ref{sec:additional_analysis}).
+
+All test-time optimization (TTO) variants use the update
+\begin{equation}
+\begin{split}
+  \mathbf{h}^{(e,k+1)}=\Pi_{\mathcal C}\Bigl(&\mathbf{h}^{(e,k)}
+  +\rho\,\operatorname{clip}\bigl(\boldsymbol{\delta}^{(e,k)},
+  -\tau^{(e,k)},\tau^{(e,k)}\bigr)\\
+  &-\eta\nabla_{\mathbf h}\mathcal{L}_{\mathrm{TTO}}^{(e,k)}\Bigr),
+\end{split}
+  \label{eq:step}
+\end{equation}
+with $\rho=1$ and $\eta=5\times10^{-3}$.
+The projection $\Pi_{\mathcal C}$ enforces causal,
+unit-$\ell_2$-norm filters; causality follows from the
+non-negative-lag parameterization. The clipping threshold is
+\begin{equation}
+  \tau^{(e,k)}=\tau_0\|\mathbf h^{(e,k)}\|_\infty,
+  \qquad \tau_0=0.1.
+\end{equation}
+Setting $\eta=0$ gives the RL-only ablation, while
+setting $\rho=0$ gives gradient-only TTO. Neural-Exp
+uses both terms. The precise numerical projection routine
+and its zero-norm safeguard must be confirmed from
+the implementation.
+
+The latent RIR is initialized once and carried across episodes:
+\begin{equation}
+  \mathbf h^{(1,1)}\leftarrow\mathcal I(L),
+  \qquad
+  \mathbf h^{(e+1,1)}\leftarrow\mathbf h^{(e,K_e+1)}.
+  \label{eq:carry}
+\end{equation}
+Thus, the filter is refined continuously across the
+utterance rather than re-estimated from scratch for
+each segment.
+
+\subsection{Exponential RIR prior and inverse filtering}
+\label{sec:prior}
+
+The initial filter follows an exponential-decay model:
+\begin{equation}
+  \mathcal I(L)_n=C\exp(-\lambda_{\mathrm d}n),
+  \qquad n=0,\ldots,L-1,
+\end{equation}
+where $C$ is chosen so that $\|\mathcal I(L)\|_2=1$.
+Its decay rate is matched to the observed reverberation time:
+\begin{equation}
+  \lambda_{\mathrm d}=
+  \frac{3\ln 10}{\widehat{\mathrm{RT}}_{60}f_s},
+  \label{eq:decay}
+\end{equation}
+where $\widehat{\mathrm{RT}}_{60}$ is obtained using
+a blind decay-rate estimator~\cite{ratnam2003blind}.
+
+The prior has its largest coefficient at lag zero and is
+therefore most directly compatible with an RIR whose onset
+is aligned to the direct arrival. If propagation delay is
+retained, the formulation does not explicitly shift the
+prior to the predicted arrival sample. No separate
+onset-detection or delay-compensation operation is specified.
+The prior should therefore be interpreted as an RT60-informed
+lag-domain initialization, with possible onset mismatch
+remaining a limitation. The same qualification applies
+to interpreting the first policy region as the direct-path
+region.
+
+For a candidate filter with frequency response $H(\omega)$,
+the clean-speech estimate is obtained by regularized
+inverse filtering:
+\begin{equation}
+  \widehat X(\omega)=
+  \frac{H^*(\omega)}{|H(\omega)|^2+\epsilon_{\mathrm W}(\omega)}
+  Y(\omega),
+  \label{eq:wiener}
+\end{equation}
+where $\epsilon_{\mathrm W}(\omega)$ is estimated from
+the lowest-energy 10\% of frames and floored at $10^{-6}$.
+The same convention is used when evaluating candidate filters.
+
+In the experiments, the simulated RIR and estimated filter
+have the same length. Where required, the RIR is truncated
+using a 10-ms half-Hann fade-out. Thus, changing $L$
+changes both the estimator support and the RIR used to
+generate the observation. The filter-length sweep is
+consequently a joint evaluation of finite-support acoustic
+simulation and estimator dimension, rather than an isolated
+support comparison under an identical observation.
+This distinction is important when interpreting results
+for large rooms and high RT60 values (Section~\ref{sec:support}).
+
+\subsection{Unsupervised reward and test-time objective}
+\label{sec:reward}
+
+All optimization and selection quantities are computed
+at test time. At the start of an episode,
+$\widehat x^{(e,1)}$ is obtained using the incoming filter
+$\mathbf h^{(e,1)}$, and $\widehat x^{(e,0)}$ is initialized
+to $\widehat x^{(e,1)}$. After update $k$,
+$\widehat x^{(e,k+1)}$ is recomputed using
+$\mathbf h^{(e,k+1)}$. The three quantities evaluated
+at each iterate are
+\begin{align}
+  \widetilde{\mathrm{SRMR}}^{(e,k)}
+  &=\min\left\{
+  \frac{\mathrm{SRMR}(\widehat x^{(e,k)})}{S_{\max}},1
+  \right\},
+  \label{eq:srmr}\\
+  \mathcal L_{\mathrm{rec}}^{(e,k)}
+  &=\left\|y^{(e)}-
+  \widehat x^{(e,k-1)}*\mathbf h^{(e,k)}\right\|_2^2,
+  \label{eq:rec}\\
+  S_{\mathrm{lpc}}^{(e,k)}
+  &=\frac{\|u^{(e,k)}\|_2}
+  {\|u^{(e,k)}\|_1+\epsilon_{\mathrm{LPC}}},
+  \qquad \epsilon_{\mathrm{LPC}}=10^{-8},
+  \label{eq:lpc}
+\end{align}
+where $u^{(e,k)}$ is the order-$P$ LP residual of
+$\widehat x^{(e,k)}$, with $P=10$. The fixed constant
+$S_{\max}$ bounds the SRMR term to unit scale and is
+shared across utterances and conditions; its numerical
+value must be recorded for exact reproduction.
+The re-reverberation term uses the previous source
+estimate and the current filter. The LP ratio is a
+scale-normalized proxy for residual concentration:
+larger values indicate a more concentrated residual,
+as expected for dry voiced speech~\cite{giacobello2012sparse}.
+
+The re-reverberation loss is the unnormalized squared
+error used in the reported implementation. Its scale
+depends on signal energy and the number of samples in
+an episode, so $\beta_{\mathrm{rec}}$ is an empirical
+weight rather than a scale-invariant relative coefficient.
+A normalized alternative would define a different
+objective and is not used for the reported results.
+
+For any quantity $f$, define
+$\Delta f^{(e,k)}=f^{(e,k+1)}-f^{(e,k)}$.
+The step reward is
+\begin{equation}
+\begin{split}
+  r^{(e,k)}={}&
+  \alpha\,\Delta\widetilde{\mathrm{SRMR}}^{(e,k)}
+  +\beta_{\mathrm{lpc}}\,\Delta S_{\mathrm{lpc}}^{(e,k)}\\
+  &-\beta_{\mathrm{rec}}\,\Delta\mathcal L_{\mathrm{rec}}^{(e,k)},
+\end{split}
+  \label{eq:reward}
+\end{equation}
+with $\alpha=0.60$, $\beta_{\mathrm{lpc}}=0.15$,
+and $\beta_{\mathrm{rec}}=1-\alpha-\beta_{\mathrm{lpc}}=0.25$.
+Potential-based shaping~\cite{ng1999policy} gives
+\begin{equation}
+  r'^{(e,k)}=r^{(e,k)}+
+  \kappa\left[
+  \gamma\Phi(s^{(e,k+1)})-\Phi(s^{(e,k)})
+  \right],
+  \label{eq:shaped_reward}
+\end{equation}
+where $\Phi(s)=\widetilde{\mathrm{SRMR}}(\widehat x(s))$
+and $\kappa=0.1$. SRMR therefore contributes to the
+step reward, the shaping potential, and candidate selection.
+
+The gradient component minimizes
+\begin{equation}
+  \mathcal L_{\mathrm{TTO}}^{(e,k)}=
+  w_{\mathrm{rec}}\mathcal L_{\mathrm{rec}}^{(e,k)}
+  -w_{\mathrm{lpc}}S_{\mathrm{lpc}}^{(e,k)},
+  \label{eq:tto}
+\end{equation}
+with $w_{\mathrm{rec}}=1.0$ and $w_{\mathrm{lpc}}=0.15$.
+During differentiation with respect to the current filter,
+the previous speech estimate is held fixed. This gives
+\begin{equation*}
+  \nabla_{\mathbf h}\mathcal L_{\mathrm{rec}}^{(e,k)}
+  =-2\mathbf X^{\mathsf T}
+  \left(\mathbf y^{(e)}-\mathbf X\mathbf h^{(e,k)}\right),
+\end{equation*}
+where $\mathbf X$ is the convolution (Toeplitz) matrix
+formed from $\widehat x^{(e,k-1)}$ and restricted to the
+current episode block.
+
+The resulting hybrid update combines gradient-based
+refinement of the differentiable objective with
+reward-guided stochastic policy updates. SRMR contributes
+to three stages of the procedure: the step reward,
+potential-based shaping, and candidate selection.
+By contrast, PESQ, STOI, DRR, and NPM are reserved
+exclusively for evaluation.
+
+\subsection{Policy architecture and online learning}
+\label{sec:policy}
+
+Neural-Exp employs an on-policy actor--critic with GAE
+~\cite{schulman2016gae}. The actor is initialized with
+near-zero action means, while sampled actions retain
+nonzero variance. The critic is randomly initialized
+with zero output bias. No offline pretraining is used:
+policy and value parameters are learned online for
+each utterance.
+
+The state encoder comprises two fully connected layers
+with 512 ReLU units and layer normalization~\cite{ba2016layer}.
+Each of the four policy heads is a two-layer multilayer
+perceptron (MLP) with 128 hidden units and outputs the
+mean of a diagonal Gaussian policy with fixed standard
+deviation $\sigma=0.01$. The value network is a 256-unit
+ReLU MLP. The actor and critic use Adam~\cite{kingma2015adam}
+with learning rate $2\times10^{-4}$ and gradient-norm
+clipping at 0.5. The discount factor is $\gamma=0.99$,
+the GAE parameter is $\lambda_{\mathrm{GAE}}=0.95$,
+and the entropy coefficient is 0.01. Because the
+standard deviation is fixed, the entropy bonus is
+constant and does not affect the policy gradient.
+
+The action is represented in the $L$-tap filter space
+and partitioned by the four masks. The current method
+description does not specify whether each head emits
+a full-length masked vector or a compact region-specific
+vector, nor how variable-length STFT features and
+different values of $L$ are mapped to fixed-size network
+inputs. The actor/critic loss coefficients, rollout
+minibatch and epoch settings, advantage normalization,
+and terminal/bootstrap handling also require confirmation
+from the implementation.
+
+\begin{figure}[t]
+    \centering
+    \maybeincludegraphics[width=0.9\linewidth]{RIR_Revolution.png}{32mm}
+    \caption{Illustration of RIR evolution during test-time optimization.}
+    \label{fig:rir_revolution}
+\end{figure}
+
+\begin{algorithm}[t]
+\caption{Neural-Exp: episode-wise test-time RL for blind dereverberation}
+\label{alg:neuralexp_online}
+\begin{algorithmic}[1]
+\STATE \textbf{Input:} reverberant utterance $y$, episode duration $T_{\mathrm{ep}}$, prior $\mathcal I(L)$, and policy/value parameters $(\theta,\psi)$
+\STATE Initialize once: $\mathbf h^{(1,1)}\leftarrow\mathcal I(L)$
+\STATE Set $E\leftarrow\lceil T_{\mathrm{utt}}/T_{\mathrm{ep}}\rceil$; partition $y$ into $\{y^{(e)}\}_{e=1}^{E}$ with $L-1$ left-context samples
+\FOR{$e=1$ to $E$}
+  \STATE Initialize an empty rollout buffer for episode $e$
+  \STATE Compute $\widehat x^{(e,1)}$ from $y^{(e)}$ and $\mathbf h^{(e,1)}$; set $\widehat x^{(e,0)}\leftarrow\widehat x^{(e,1)}$
+  \FOR{$k=1$ to $K_e$}
+    \STATE $s\leftarrow(\mathbf h^{(e,k)},\phi(\mathbf y^{(e)}))$
+    \STATE Sample $\boldsymbol\delta\sim\pi_\theta(\cdot\mid s)$
+    \STATE Update $\mathbf h^{(e,k+1)}$ using~\eqref{eq:step}
+    \STATE Compute $\widehat x^{(e,k+1)}$ using~\eqref{eq:wiener}
+    \STATE Compute next state $s'=(\mathbf h^{(e,k+1)},\phi(\mathbf y^{(e)}))$
+    \STATE Compute shaped reward $r'^{(e,k)}$ using~\eqref{eq:shaped_reward}
+    \STATE Store $(s,\boldsymbol\delta,r',s')$ in the rollout buffer
+  \ENDFOR
+  \STATE Update $(\theta,\psi)$ from the episode rollout using GAE
+  \IF{$e<E$}
+    \STATE Carry forward: $\mathbf h^{(e+1,1)}\leftarrow\mathbf h^{(e,K_e+1)}$
+  \ENDIF
+\ENDFOR
+\STATE Select $(e^\star,k^\star)$ using~\eqref{eq:select} and return $(\mathbf h^\star,\widehat x^\star)$
+\end{algorithmic}
+\end{algorithm}
+
+%==========================================================================
+\section{Baselines, Selection Rule, and Evaluation Metrics}
+\label{sec:eval}
+
+The three TTO variants share the same initialization,
+episode partitioning, update budget, and iterate-selection
+rule. They differ only in $(\rho,\eta)$ in~\eqref{eq:step}:
+gradient-only TTO uses $\rho=0$, RL-only uses $\eta=0$,
+and Neural-Exp uses both. Active gradient components
+minimize~\eqref{eq:tto}, while RL-containing variants
+use the same reward. This comparison evaluates the
+hybrid update against its component variants but does
+not isolate policy learning from stochastic exploration.
+
+The returned iterate maximizes normalized, episode-local SRMR:
+\begin{equation}
+  (e^\star,k^\star)=
+  \arg\max_{(e,k)\in\mathcal S}
+  \widetilde{\mathrm{SRMR}}^{(e,k)},
+  \qquad
+  \mathbf h^\star=\mathbf h^{(e^\star,k^\star)},
+  \label{eq:select}
+\end{equation}
+where
+\begin{equation}
+  \mathcal S=\{(1,1)\}\cup
+  \{(e,k):1\leq e\leq E,\ 2\leq k\leq K_e+1\}
+\end{equation}
+contains the initial prior and all updated iterates.
+All TTO methods use this rule. Scores are computed on
+the corresponding episode blocks, so comparisons across
+episodes also reflect differences in speech content and
+activity. The selected filter is therefore the best
+candidate under an episode-local heuristic, not necessarily
+the globally optimal full-utterance filter. The selected
+filter is applied to the complete utterance to obtain
+$\widehat x^\star$. Because SRMR contributes to reward,
+shaping, and selection, it is not reported as an
+independent outcome. Rescoring all candidates over
+the full utterance would make their scores more directly
+comparable, but that is not the procedure used for
+the reported results.
+
+\subsection{Reference methods}
+\label{sec:baselines}
+
+Table~\ref{tab:baselines} summarizes the six reference
+methods; their configurations are described further
+in Appendix~\ref{app:baselines}. RemixIT and BUDDy
+use the authors' released checkpoints without retraining
+or fine-tuning. The LMS result is retained as reported,
+but the desired-response construction and regressor
+definition require confirmation before the baseline
+can be independently reproduced as a blind adaptive method.
+
+\begin{table}[t]
+\centering
+\caption{Summary of reference-method configurations. All methods operate at $16\,\mathrm{kHz}$. Classical methods share the same STFT settings unless stated otherwise. Full details are provided in Appendix~\ref{app:baselines}.}
+\label{tab:baselines}
+\footnotesize
+\begin{tabular}{@{}lp{11.3cm}@{}}
+\toprule
+\textbf{Method} & \textbf{Key implementation parameters} \\
+\midrule
+Spectral subtraction~\cite{boll1979suppression,lebart2001new} &
+Polack late-reverberation model~\cite{polack1988transmission} with RT60-driven decay; spectral floor $\varepsilon_{\mathrm{ss}}=0.1$ ($\approx-20$\,dB); 32-ms frames, 50\% hop, 512-point FFT \\
+
+Wiener filtering~\cite{lim1979enhancement} &
+Decision-directed a priori SNR ($\alpha_{\mathrm{dd}}=0.98$)~\cite{ephraim1984speech}; noise PSD estimated from the lowest-energy 10\% of frames \\
+
+LMS~\cite{haykin2008adaptive} &
+Reported filter length $L/4$; step size $\mu=0.01$; power-normalized update; unit-impulse initialization; desired-response and regressor definitions require implementation-level confirmation \\
+
+WPE~\cite{nakatani2010speech} &
+\texttt{nara\_wpe}~\cite{drude2018narawpe}: taps $=10$, delay $=3$, iterations $=3$; STFT size 512, hop 128; statistics mode ``full'' \\
+
+RemixIT~\cite{tzinis2022remixit} &
+Official pretrained student checkpoint; no fine-tuning on evaluation data \\
+
+BUDDy~\cite{moliner2024buddy} &
+Official pretrained diffusion checkpoint; multi-band exponential-decay RIR; default number of reverse-diffusion steps \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Evaluation metrics}
+\label{sec:metrics}
+
+RIR accuracy is assessed using normalized projection
+misalignment (NPM), which compensates for scale ambiguity:
+\begin{equation}
+  \operatorname{NPM}=20\log_{10}\left(
+  \frac{\|\mathbf h_{\mathrm{true}}-c^\star\mathbf h^\star\|_2}
+  {\|\mathbf h_{\mathrm{true}}\|_2}\right),
+  \qquad
+  c^\star=\frac{\mathbf h_{\mathrm{true}}^{\mathsf T}\mathbf h^\star}
+  {(\mathbf h^\star)^{\mathsf T}\mathbf h^\star},
+  \label{eq:npm}
+\end{equation}
+where $\mathbf h_{\mathrm{true}}$ is the known simulated
+RIR~\cite{thomas2010supervised}; more negative values
+indicate smaller scale-adjusted error. DRR~\cite{zahorik2002drr}
+is the logarithmic energy ratio between a $\pm2.5$-ms
+window around the principal RIR peak and the remainder
+of the response.
+
+For output-only systems, an evaluation-only effective
+response $g$ is fitted by least squares so that $x*g$
+approximates the enhanced output. This procedure uses
+the clean reference only for evaluation. Because a single
+linear time-invariant response cannot represent nonlinear
+or time-varying enhancement, the resulting DRR is a
+surrogate and is not strictly equivalent to RIR-derived
+DRR. Speech quality is measured using PESQ
+~\cite{rix2001perceptual} and STOI~\cite{taal2011algorithm}.
+Computational cost is reported as the real-time factor
+(RTF), defined as wall-clock processing time divided
+by audio duration.
+
+%==========================================================================
+\section{Experimental Setup}
+\label{sec:setup}
+
+\subsection{Data and simulated rooms}
+
+The evaluation uses 100 TIMIT utterances from 20 speakers
+(five utterances per speaker)~\cite{garofolo1993timit}.
+Reverberant signals are generated by convolving the
+clean utterances with image-source RIRs~\cite{allen1979image}
+computed using \texttt{pyroomacoustics}
+~\cite{scheibler2018pyroomacoustics} at 16\,kHz.
+Filter lengths are $L\in\{4096,8192,16384,32768\}$ samples,
+corresponding to supports of 0.256, 0.512, 1.024,
+and 2.048\,s.
+
+Room widths range from 3--40\,m, depths from 2.5--25\,m,
+and heights from 2--15\,m. Wall absorption coefficients
+are sampled from $\mathcal U(0.1,0.7)$; RT60 ranges
+from 100--1500\,ms; and source--receiver distances
+range from 1--8\,m. The evaluation includes 50 room
+configurations, each tested at four filter lengths and
+three random seeds, giving 600 room--length--seed
+combinations across the evaluation grid.
+
+\subsection{Methods and protocol}
+
+The comparison includes gradient-only TTO, the RL-only
+ablation, BUDDy~\cite{moliner2024buddy},
+RemixIT~\cite{tzinis2022remixit}, and the classical
+methods spectral subtraction, Wiener filtering, LMS,
+and WPE. No room-specific hyperparameter tuning is
+performed for Neural-Exp. We report DRR, PESQ, STOI,
+NPM, and RTF. Unless stated otherwise, values are
+descriptive means. Source code is available at
+\url{https://github.com/ShahabP/CPH}. Appendix~\ref{app:repro}
+records the reported protocol and the details that
+require confirmation against the repository.
+
+\paragraph{Filter-length protocol.}
+The reference RIR is truncated to the evaluated length
+before the reverberant observation is generated.
+Consequently, changing $L$ changes both the observation
+and the estimator support. The experiment is therefore
+a joint evaluation of finite-support acoustic simulation
+and estimator dimension, rather than a comparison of
+estimator lengths under an identical observation.
+A controlled support study would generate each observation
+from one common full-length RIR and vary only the estimator
+support; that experiment is not included here.
+
+\begin{table}[t]
+\centering
+\caption{Summary of the evaluation protocol.}
+\label{tab:protocol}
+\footnotesize
+\begin{tabular}{@{}p{3.6cm}p{11.1cm}@{}}
+\toprule
+\textbf{Item} & \textbf{Setting} \\
+\midrule
+Speech &
+TIMIT, 100 utterances from 20 speakers (five each), 16\,kHz;
+natural-duration utterances, with
+$E=\lceil T_{\mathrm{utt}}/0.5\,\mathrm{s}\rceil$ episodes \\
+
+RIR simulation &
+Image-source method, shoebox rooms, \texttt{pyroomacoustics} \\
+
+Room parameters &
+Width 3--40\,m, depth 2.5--25\,m, height 2--15\,m;
+wall absorption $\mathcal U(0.1,0.7)$; RT60 0.1--1.5\,s;
+source--receiver distance 1--8\,m \\
+
+Room classes &
+Small office, medium room, large room, concert hall,
+cathedral ($n=11,12,13,7,7$) \\
+
+Filter lengths &
+4096, 8192, 16384, 32768 samples (0.256--2.048\,s);
+simulated RIR truncated to the same length before
+observation generation \\
+
+Repetitions &
+50 rooms $\times$ 4 lengths $\times$ 3 seeds = 600 combinations \\
+
+Additive noise &
+Included in~\eqref{eq:model}; its level is not varied,
+so noise robustness is not evaluated \\
+
+RT60 estimator &
+Blind decay-rate estimator~\cite{ratnam2003blind};
+mean relative error 12\% (8\% in small offices to
+24\% in the cathedral class; Table~\ref{tab:rooms}) \\
+
+Learned references &
+Released RemixIT and BUDDy checkpoints;
+no retraining or tuning on evaluation data \\
+
+Hardware and timing &
+NVIDIA T4 GPU; RTF is wall-clock time divided by audio
+duration, measured in a single timing run per method \\
+
+Reported metrics &
+DRR, NPM, PESQ, STOI, and RTF; SRMR is used in
+optimization and is not reported as an independent outcome \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%==========================================================================
+\section{Results}
+\label{sec:results}
+
+Table~\ref{tab:evolution} summarizes the performance of
+Neural-Exp and the reference methods under the simulated
+evaluation protocol. Neural-Exp achieves the highest
+reported mean DRR, PESQ, and STOI among the listed
+non-oracle methods. Relative to BUDDy, the differences
+are 0.4\,dB in DRR, 0.08 in PESQ, and 0.02 in STOI.
+These differences are descriptive and do not establish
+statistically significant superiority, since paired
+confidence intervals and formal hypothesis tests are
+not available. The results therefore characterize the
+proposed framework under the evaluated conditions
+rather than demonstrate general performance superiority.
+
+An important distinction between Neural-Exp and BUDDy
+is their approach to modelling speech and room acoustics.
+Neural-Exp initializes and refines an explicit RIR for
+each utterance without an offline pretrained speech
+model or clean-speech reference during optimization
+and candidate selection. BUDDy, in contrast, uses a
+pretrained generative clean-speech prior within an
+iterative diffusion-based estimation procedure.
+The oracle-RIR result provides a reference obtained
+using the known simulated acoustic response; it should
+not necessarily be interpreted as an upper bound for
+every evaluation metric.
+
+The measured RTF is 0.9 for Neural-Exp and 6.2 for
+BUDDy on the same NVIDIA T4 system. These measurements
+are indicative because they are based on a single timing
+run per method. Processing cost also depends on utterance
+duration and filter length $L$, since each episode
+includes $L-1$ left-context samples. Finally, for
+output-only methods, DRR is computed using the
+evaluation-only effective-response procedure described
+in Section~\ref{sec:metrics}. These surrogate values
+are not strictly equivalent to DRR calculated from
+an estimated acoustic RIR.
+
+\begin{table}[t]
+\centering
+\caption{Dereverberation results on simulated TIMIT. The aggregate evaluation covers 100 utterances and 600 room--length--seed combinations (50 rooms, four filter lengths, and three seeds). For methods that estimate an RIR, DRR is computed from that estimate. For output-only methods, DRR is computed from an evaluation-only effective response fitted using the clean reference; this surrogate is not strictly equivalent to RIR-derived DRR. The reverberant-input and oracle rows use the known simulation RIR. RTF is reported only for the two methods timed under the same protocol.}
+\label{tab:evolution}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Method} & \textbf{DRR (dB)} & \textbf{PESQ} &
+\textbf{STOI} & \textbf{RTF} & \textbf{Family} \\
+\midrule
+Reverberant input & 2.8 & 1.42 & 0.48 & --- & --- \\
+Spectral subtraction & 3.5 & 1.55 & 0.50 & --- & Classical \\
+Wiener filtering & 5.2 & 1.68 & 0.53 & --- & Classical \\
+LMS & 6.1 & 1.72 & 0.55 & --- & Adaptive (reported) \\
+WPE & 6.5 & 1.85 & 0.58 & --- & Statistical \\
+RemixIT & 7.9 & 2.05 & 0.62 & --- & Learned \\
+BUDDy & 8.1 & 2.24 & 0.67 & 6.2 & Diffusion \\
+\midrule
+\textbf{Neural-Exp} & \textbf{8.5} & \textbf{2.32} &
+\textbf{0.69} & \textbf{0.9} & \textbf{Proposed} \\
+\midrule
+Oracle-RIR filtering & 14.2 & 3.05 & 0.86 & --- & Oracle reference \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Performance across room types}
+
+Table~\ref{tab:rooms} and Fig.~\ref{fig:room_dimensions}
+characterize Neural-Exp across five simulated room
+categories, together with the relative error of the
+blind RT60 estimate used for initialization.
+Performance is strongest in small and medium rooms,
+while DRR, PESQ, and STOI decrease in larger rooms,
+concert halls, and cathedrals. The mean relative
+RT60-estimation error is 12\%, increasing from 8\%
+in small offices to 24\% in cathedrals.
+
+These results describe the method's sensitivity across
+the simulated acoustic conditions but do not isolate
+the contribution of RT60-estimation error from room
+geometry, source--receiver distance, or finite filter
+support. Furthermore, because each RIR is truncated
+before observation generation, this experiment does
+not quantify the effect of an omitted physical
+reverberant tail.
+
+\begin{table}[t]
+\centering
+\caption{Neural-Exp results by room type. $n$ is the number of room configurations; RT60 error is the relative error of the blind estimate. Weighted means reproduce the Neural-Exp row of Table~\ref{tab:evolution}, up to rounding. The population represented by the reported $\pm$ values should be confirmed from the source results.}
+\label{tab:rooms}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+\textbf{Room} & $n$ & \textbf{RT60} & \textbf{RT60 error} &
+\textbf{DRR} & \textbf{PESQ} & \textbf{STOI} & \textbf{NPM} \\
+ & & (s) & (\%) & (dB) & & & (dB) \\
+\midrule
+Small office & 11 & 0.20 & 8 & 12.4$\pm$0.8 &
+2.90$\pm$0.15 & 0.83$\pm$0.03 & $-11.5$ \\
+Medium room & 12 & 0.35 & 9 & 11.1$\pm$0.9 &
+2.70$\pm$0.16 & 0.79$\pm$0.03 & $-10.6$ \\
+Large room & 13 & 0.50 & 11 & 7.6$\pm$1.0 &
+2.35$\pm$0.18 & 0.69$\pm$0.04 & $-8.6$ \\
+Concert hall & 7 & 0.70 & 16 & 4.1$\pm$1.4 &
+1.60$\pm$0.20 & 0.52$\pm$0.05 & $-5.9$ \\
+Cathedral & 7 & 1.20 & 24 & 4.1$\pm$1.6 &
+1.45$\pm$0.22 & 0.48$\pm$0.05 & $-5.3$ \\
+\midrule
+All (weighted) & 50 & --- & 12 & 8.5 & 2.32 & 0.69 & $-8.9$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\maybeincludegraphics[width=0.62\textwidth]{room_dimensions_comparison.png}{32mm}
+\caption{Output DRR of Neural-Exp across five room types (violin plots; red bars mark the central values in Table~\ref{tab:rooms}). Room volume and RT60 are indicated beneath each class. PESQ, STOI, and NPM are reported in Table~\ref{tab:rooms}.}
+\label{fig:room_dimensions}
+\end{figure}
+
+Figure~\ref{fig:performance_vs_rt60} complements the
+DRR distributions by plotting room-type means of DRR,
+PESQ, and STOI against RT60. The reported standard
+deviations provide a descriptive indication of
+variability across room categories.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+    group style={group size=3 by 1, horizontal sep=0.65cm},
+    width=0.29\textwidth,
+    height=0.28\textwidth,
+    xlabel={RT$_{60}$ (s)}, xmin=0.1, xmax=1.3,
+    xtick={0.20,0.35,0.50,0.70,1.20},
+    xticklabels={0.20,0.35,0.50,0.70,1.20},
+    tick label style={font=\scriptsize},
+    label style={font=\small},
+    title style={font=\small\bfseries},
+    grid=major, major grid style={gray!20},
+    axis line style={gray!70}, tick align=outside,
+    enlargelimits=false, clip=false,
+]
+\nextgroupplot[title={(a) DRR}, ylabel={DRR (dB)}, ymin=0, ymax=15, ytick={0,3,6,9,12,15}]
+\addplot+[only marks,mark=*,mark size=2.2pt,color=blue!70!black,
+ error bars/.cd,y dir=both,y explicit] coordinates {
+ (0.20,12.4) +- (0,0.8) (0.35,11.1) +- (0,0.9)
+ (0.50,7.6) +- (0,1.0) (0.70,4.1) +- (0,1.4) (1.20,4.1) +- (0,1.6)};
+
+\nextgroupplot[title={(b) PESQ}, ylabel={PESQ}, ymin=1.0, ymax=3.2, ytick={1.0,1.5,2.0,2.5,3.0}]
+\addplot+[only marks,mark=square*,mark size=2.2pt,color=red!70!black,
+ error bars/.cd,y dir=both,y explicit] coordinates {
+ (0.20,2.90) +- (0,0.15) (0.35,2.70) +- (0,0.16)
+ (0.50,2.35) +- (0,0.18) (0.70,1.60) +- (0,0.20) (1.20,1.45) +- (0,0.22)};
+
+\nextgroupplot[title={(c) STOI}, ylabel={STOI}, ymin=0.35, ymax=0.95, ytick={0.4,0.5,0.6,0.7,0.8,0.9}]
+\addplot+[only marks,mark=triangle*,mark size=2.5pt,color=green!50!black,
+ error bars/.cd,y dir=both,y explicit] coordinates {
+ (0.20,0.83) +- (0,0.03) (0.35,0.79) +- (0,0.03)
+ (0.50,0.69) +- (0,0.04) (0.70,0.52) +- (0,0.05) (1.20,0.48) +- (0,0.05)};
+\end{groupplot}
+\end{tikzpicture}
+\caption{Neural-Exp performance across room types as a function of RT60. Points are room-category means; error bars show the reported standard deviations.}
+\label{fig:performance_vs_rt60}
+\end{figure*}
+
+\subsection{Nominal decay coverage of the filter support}
+\label{sec:support}
+
+For a nominal RT60 of 1.5\,s, a linear 60-dB
+decay envelope has the levels shown in Table~\ref{tab:tail}
+at the end of each filter support. These are analytical
+envelope levels, not dereverberation scores. Because the
+observation-generating RIR is truncated to the same
+support, they describe the nominal decay coverage of
+the simulated filter rather than an omitted tail
+remaining in the generated observation.
+
+\begin{table}[t]
+\centering
+\caption{Nominal decay-envelope level at the end of the filter support for RT60 $=1.5\,\mathrm{s}$, assuming a linear 60-dB decay over one RT60.}
+\label{tab:tail}
+\footnotesize
+\setlength{\tabcolsep}{8pt}
+\begin{tabular}{@{}rcc@{}}
+\toprule
+\textbf{Filter length $L$} & \textbf{Support (s)} & \textbf{Level at $L$ (dB)} \\
+\midrule
+4096 & 0.256 & $-10.2$ \\
+8192 & 0.512 & $-20.5$ \\
+16384 & 1.024 & $-41.0$ \\
+32768 & 2.048 & $-81.9$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Ablation studies}
+\label{sec:ablation}
+
+Table~\ref{tab:ablation} examines initialization,
+update mechanism, temporal partitioning, and reward
+components under the fixed evaluation budget. The
+hybrid update has a higher mean DRR than either the
+RL-only or gradient-only variant. The four-head
+configuration also has a higher mean DRR than the
+tested alternatives with no partition or with one,
+two, or eight heads. The RT60-matched exponential
+prior gives the highest mean DRR among the tested
+initializations, while the reward ablations suggest
+that re-reverberation consistency and LP residual
+concentration are useful under the reported conditions.
+
+These comparisons are descriptive. Fixed-budget
+initialization tests do not establish whether alternative
+priors would reach similar results with more updates.
+The fixed-decay row provides only a coarse prior-sensitivity
+comparison, and the shaping coefficient remains fixed
+at $\kappa=0.1$. No frozen randomly initialized policy,
+fixed stochastic policy, or randomized-action control
+is included. Therefore, the hybrid improvement cannot
+be attributed exclusively to policy learning; stochastic
+exploration, gradient refinement, and SRMR-based
+selection may also contribute.
+
+\begin{table}[t]
+\centering
+\caption{Ablation results on simulated TIMIT. Neural-Exp uses a four-head policy with fixed lag intervals, RT60-informed exponential initialization, the full reward, $\kappa=0.1$, and episode-local SRMR-based iterate selection. Cost is relative to Neural-Exp. Random initialization draws i.i.d. taps from $\mathcal U(-1,1)$; Gaussian initialization draws i.i.d. taps from $\mathcal N(0,1)$. All initial filters are projected to be causal and unit norm.}
+\label{tab:ablation}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.02}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Configuration} & \textbf{DRR (dB)} &
+\textbf{NPM (dB)} & \textbf{Cost} & \textbf{PESQ} & \textbf{STOI} \\
+\midrule
+Prior only (initial iterate) & 4.6$\pm$0.9 & $-3.2$ & 0.02$\times$ & 1.61 & 0.50 \\
+\textbf{Neural-Exp} & \textbf{8.5$\pm$0.9} & $\mathbf{-8.9}$ & \textbf{1.00$\times$} & \textbf{2.32} & \textbf{0.69} \\
+\midrule
+\multicolumn{6}{@{}l}{\textbf{Optimizer (Eq.~\ref{eq:step})}} \\
+RL-only ($\eta=0$) & 7.6$\pm$3.8 & $-6.2$ & 0.90$\times$ & 1.98 & 0.60 \\
+Gradient-only TTO ($\rho=0$) & 5.4$\pm$1.3 & $-4.0$ & 0.95$\times$ & 1.72 & 0.53 \\
+\midrule
+\multicolumn{6}{@{}l}{\textbf{Policy heads and temporal partition}} \\
+No partition & 5.0$\pm$1.2 & $-3.6$ & 0.75$\times$ & 1.66 & 0.52 \\
+1 head & 6.7$\pm$1.0 & $-5.4$ & 0.80$\times$ & 1.90 & 0.58 \\
+2 heads & 7.9$\pm$0.8 & $-7.1$ & 0.90$\times$ & 2.15 & 0.65 \\
+8 heads & 8.3$\pm$1.0 & $-8.4$ & 1.35$\times$ & 2.05 & 0.63 \\
+\midrule
+\multicolumn{6}{@{}l}{\textbf{Initialization}} \\
+Random & 4.6$\pm$1.8 & $-1.1$ & 1.00$\times$ & 1.61 & 0.50 \\
+Gaussian & 7.8$\pm$0.9 & $-7.6$ & 1.00$\times$ & 2.12 & 0.64 \\
+Exponential, fixed $\lambda_{\mathrm d}$ & 7.9$\pm$1.1 & $-7.9$ & 1.00$\times$ & 2.18 & 0.66 \\
+\midrule
+\multicolumn{6}{@{}l}{\textbf{Reward components}} \\
+SRMR + re-reverberation consistency & 5.0$\pm$0.7 & $-4.1$ & 0.95$\times$ & 1.70 & 0.53 \\
+SRMR + LPC residual concentration & 7.0$\pm$1.5 & $-6.6$ & 0.95$\times$ & 2.01 & 0.61 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Additional performance and alignment analysis}
+\label{sec:additional_analysis}
+
+\subsubsection{Empirical check of RIR onset under the simulation protocol}
+\label{sec:onset_check}
+
+The free-field delay calculation alone does not establish
+the direct-arrival location in a generated RIR. We therefore
+generated 50 shoebox rooms using \texttt{pyroomacoustics}
+(image-source order 40, $f_s=16$\,kHz), with widths of
+3--40\,m, depths of 2.5--25\,m, heights of 2--15\,m,
+wall absorption sampled from $\mathcal U(0.1,0.7)$,
+and source--receiver distances of 1--8\,m. Rooms with
+measured Schroeder $T_{30}$ outside 0.1--1.5\,s were
+rejected. Each RIR was truncated to $L=16384$ samples
+with a 10-ms half-Hann fade-out. We measured the energy
+fraction in each lag region before and after cropping
+each RIR to begin 40 samples before its direct arrival.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar, bar width=11pt, width=0.8\textwidth, height=0.36\textwidth,
+    ymin=0, ymax=1.15, ylabel={Fraction of RIR energy},
+    symbolic x coords={R1,R2,R3,R4}, xtick=data,
+    xticklabels={%
+      {$[0,5)$\,ms},
+      {$[5,50)$\,ms},
+      {$[50,200)$\,ms},
+      {$\geq200$\,ms}},
+    enlarge x limits=0.15, ytick={0,0.2,0.4,0.6,0.8,1.0},
+    tick label style={font=\scriptsize}, label style={font=\small},
+    legend style={font=\scriptsize, at={(0.97,0.97)}, anchor=north east},
+    grid=major, major grid style={gray!20}, axis line style={gray!70},
+    error bars/y dir=both, error bars/y explicit,
+    error bars/error bar style={thick},
+]
+\addplot+[fill=blue!55, draw=blue!70!black] table[
+ x=region, y=mean, y error plus=plus, y error minus=minus, row sep=\\] {
+ region mean plus minus \\
+ R1 0.000 0.001 0.000 \\
+ R2 0.826 0.162 0.274 \\
+ R3 0.157 0.236 0.146 \\
+ R4 0.016 0.054 0.016 \\
+};
+\addplot+[fill=orange!75, draw=orange!60!black] table[
+ x=region, y=mean, y error plus=plus, y error minus=minus, row sep=\\] {
+ region mean plus minus \\
+ R1 0.497 0.315 0.342 \\
+ R2 0.377 0.274 0.226 \\
+ R3 0.113 0.191 0.103 \\
+ R4 0.013 0.049 0.013 \\
+};
+\legend{Unaligned (default), Aligned to direct arrival}
+\end{axis}
+\end{tikzpicture}
+\caption{Mean RIR-energy fraction in the four policy lag regions for 50 simulated rooms ($L=16384$), before and after alignment to the direct arrival. Error bars show the 5th--95th percentile range.}
+\label{fig:onset_check}
+\end{figure}
+
+With default generation, direct arrivals occurred at
+6.3--25.1\,ms (mean 15.1\,ms). In 48 of the 50 rooms,
+the largest-tap position exceeded the geometric delay
+$d/c$ by 40 samples (2.5\,ms), corresponding to the
+fractional-delay filter offset; in the remaining two
+rooms, a reflection exceeded the direct path. In no
+room did the first region contain more than 0.2\% of
+the RIR energy, while the second region contained most
+of the energy. After alignment, the first region contained
+approximately half of the energy on average.
+
+This diagnostic indicates that, if the evaluated RIRs
+were generated with default settings and without
+compensation, the first policy head acts on nearly
+empty lags and the zero-lag prior is onset-mismatched.
+The check uses newly generated rooms, not the exact
+evaluation RIRs, and is not a speech-enhancement
+experiment. It therefore motivates checking the onset
+convention used for the actual RIRs but does not quantify
+effects on DRR, PESQ, or STOI. The script
+\texttt{check\_rir\_onset.py} reproduces
+Fig.~\ref{fig:onset_check}.
+
+\subsubsection{Comparison with BUDDy}
+
+Table~\ref{tab:buddy_improvement} reports descriptive
+differences between Neural-Exp and BUDDy. The
+differences are small and have not been tested for
+significance. BUDDy uses its released checkpoint
+without adaptation to this benchmark, and the
+timing values come from one run per method.
+
+\begin{table}[t]
+\centering
+\caption{Descriptive performance comparison between Neural-Exp and BUDDy. Relative differences are calculated with respect to BUDDy; the RTF ratio is BUDDy RTF divided by Neural-Exp RTF.}
+\label{tab:buddy_improvement}
+\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Metric} & \textbf{BUDDy} & \textbf{Neural-Exp} & \textbf{Difference} \\
+\midrule
+DRR (dB) & 8.10 & 8.50 & $+0.40$ dB \\
+PESQ & 2.24 & 2.32 & $+3.57\%$ \\
+STOI & 0.67 & 0.69 & $+2.99\%$ \\
+RTF & 6.20 & 0.90 & $6.89$ (RTF ratio) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Conditional room-level confidence intervals}
+
+Conditional 95\% confidence intervals are calculated
+from the rounded room-type means and standard deviations
+using
+\begin{equation}
+  CI=\bar{x}\pm t_{0.975,n-1}\frac{s}{\sqrt{n}},
+\end{equation}
+where $\bar{x}$ is the sample mean, $s$ is the reported
+standard deviation, and $n$ is the number of room
+configurations. This calculation assumes, without
+verification, that the standard deviations describe
+independent room-level observations.
+
+\begin{table}[t]
+\centering
+\caption{Conditional 95\% confidence intervals for Neural-Exp across room types, calculated from rounded means and standard deviations under the assumption of independent room-level observations.}
+\label{tab:room_confidence_intervals}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Room type} & $n$ & \textbf{DRR (dB)} & \textbf{PESQ} & \textbf{STOI} \\
+\midrule
+Small office & 11 & [11.86, 12.94] & [2.80, 3.00] & [0.810, 0.850] \\
+Medium room & 12 & [10.53, 11.67] & [2.60, 2.80] & [0.771, 0.809] \\
+Large room & 13 & [7.00, 8.20] & [2.24, 2.46] & [0.666, 0.714] \\
+Concert hall & 7 & [2.81, 5.39] & [1.42, 1.78] & [0.474, 0.566] \\
+Cathedral & 7 & [2.62, 5.58] & [1.25, 1.65] & [0.434, 0.526] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+These are marginal, conditional intervals, not paired
+intervals between methods, and they do not establish
+significance against BUDDy. The main aggregate includes
+repeated observations over utterances, filter lengths,
+and seeds within rooms; a clustered or hierarchical
+analysis is preferable to treating all 600 combinations
+as independent.
+
+\subsubsection{Direct-path propagation delay and RIR alignment}
+
+For source--receiver distance $d$ and sound speed
+$c=343$\,m/s, the free-field delay and corresponding
+sample index at $f_s=16$\,kHz are
+\begin{equation}
+  t_{\mathrm{arrival}}=\frac{d}{c},
+  \qquad
+  n_{\mathrm{arrival}}=
+  \operatorname{round}\left(\frac{d f_s}{c}\right).
+\end{equation}
+
+\begin{table}[t]
+\centering
+\caption{Free-field direct-path propagation delay, assuming $c=343$\,m/s and $f_s=16$\,kHz.}
+\label{tab:rir_propagation_delay}
+\footnotesize
+\begin{tabular}{@{}ccc@{}}
+\toprule
+\textbf{Distance (m)} & \textbf{Propagation delay (ms)} & \textbf{Sample index} \\
+\midrule
+1 & 2.92 & 47 \\
+2 & 5.83 & 93 \\
+3 & 8.75 & 140 \\
+4 & 11.66 & 187 \\
+5 & 14.58 & 233 \\
+6 & 17.49 & 280 \\
+7 & 20.41 & 327 \\
+8 & 23.32 & 373 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The free-field delay exceeds the first-region boundary
+of 5\,ms for distances above approximately 1.72\,m.
+If the RIRs retain propagation delay, the direct arrival
+falls outside the first region; if they are onset-aligned,
+it does not. This geometric calculation does not verify
+the actual onset of the generated RIRs, which must be
+checked in the simulation implementation.
+
+\subsubsection{Sensitivity of the exponential prior to RIR-onset delay}
+
+A deterministic stress test examined onset mismatch
+using idealized exponential RIR envelopes. For each
+room class, the reference envelope uses the mean RT60
+in Table~\ref{tab:rooms} and a free-field delay:
+\begin{equation}
+ n_0=\operatorname{round}\!\left(\frac{d f_s}{c}\right),
+ \qquad
+ h_{\mathrm{true}}[n]=
+ C_{\mathrm{true}}e^{-\lambda_{\mathrm d}(n-n_0)}
+ \mathbb{1}_{n\geq n_0},
+\end{equation}
+where $d\in\{1,2,\ldots,8\}$\,m, $f_s=16$\,kHz,
+$c=343$\,m/s, and
+$\lambda_{\mathrm d}=3\ln(10)/(RT_{60}f_s)$.
+The candidate is the zero-lag prior
+$h_{\mathrm{prior}}[n]=C_{\mathrm{prior}}e^{-\lambda_{\mathrm d}n}$.
+Both filters are unit norm and are compared using NPM
+(Eq.~\eqref{eq:npm}). The support is fixed at
+$L=32768$ samples (2.048\,s). A delay-aligned control
+shifts the prior by $n_0$. A separate onset-aligned
+control perturbs the estimated RT60 by plus or minus
+the room-class mean relative error in Table~\ref{tab:rooms}.
+
+With onset alignment, RT60-only perturbations produce
+NPM values from $-28.30$ to $-17.31$\,dB. When the
+reference retains free-field delay, the zero-lag-prior
+NPM moves toward zero as distance increases. At 8\,m,
+it ranges from $-0.97$\,dB for the 0.20-s small-office
+profile to $-6.28$\,dB for the 1.20-s cathedral profile.
+The delay-aligned control gives zero residual up to
+numerical precision. This is an initialization diagnostic,
+not a speech-enhancement experiment: it contains no
+TIMIT speech, early-reflection structure, additive noise,
+or policy/gradient updates. Its interpretation is
+conditional on propagation delay being retained in
+the evaluated RIRs.
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4.5pt}
+\caption{Synthetic initialization sensitivity using scale-adjusted NPM (Eq.~\eqref{eq:npm}). RT60-only NPM reports the range under under- and over-estimation by the room-class mean relative error, with onset aligned. The remaining columns show zero-lag-prior NPM when the reference envelope retains free-field delay. More negative NPM indicates smaller mismatch.}
+\label{tab:onset_prior_sensitivity}
+\begin{tabular}{lcccccc}
+\toprule
+Room type & $RT_{60}$ (s) & RT$_{60}$ error (\%) &
+RT$_{60}$-only NPM (dB)
+& \multicolumn{3}{c}{Zero-lag prior NPM (dB)}\\
+\cmidrule(lr){5-7}
+ & & & & $d=1$ m & $d=4$ m & $d=8$ m\\
+\midrule
+Small office  & 0.20 &  8 & $[-28.30,-27.60]$ & $-7.36$ & $-2.57$ & $-0.97$\\
+Medium room   & 0.35 &  9 & $[-27.32,-26.54]$ & $-9.61$ & $-4.32$ & $-2.21$\\
+Large room    & 0.50 & 11 & $[-25.66,-24.70]$ & $-11.08$ & $-5.59$ & $-3.23$\\
+Concert hall  & 0.70 & 16 & $[-22.61,-21.21]$ & $-12.49$ & $-6.86$ & $-4.33$\\
+Cathedral     & 1.20 & 24 & $[-19.40,-17.31]$ & $-14.78$ & $-9.00$ & $-6.28$\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+%==========================================================================
+\section{Discussion and Limitations}
+\label{sec:discussion}
+
+\paragraph{Summary of findings.}
+Neural-Exp formulates blind single-channel dereverberation
+as the test-time estimation and refinement of an explicit
+utterance-specific latent RIR. Rather than predicting
+clean speech through an offline pretrained enhancement
+model, it adapts its acoustic filter and policy parameters
+directly from the observed reverberant utterance.
+On the simulated evaluation, Neural-Exp achieves mean
+DRR, PESQ, and STOI scores of 8.5\,dB, 2.32, and 0.69,
+respectively. The improvements over BUDDy are modest
+(0.4\,dB in DRR, 0.08 in PESQ, and 0.02 in STOI)
+and have not been tested for statistical significance.
+Accordingly, the results provide evidence about the
+behavior of the proposed optimization framework under
+the tested conditions, rather than establishing general
+performance superiority.
+
+The ablations suggest that RT60-informed initialization,
+lag partitioning, and hybrid updates are useful within
+the reported evaluation budget. However, they do not
+isolate the contribution of policy learning. Frozen-policy,
+randomized-action, and additional optimization controls
+are required to distinguish learned-policy effects from
+stochastic exploration, gradient refinement, and
+SRMR-based candidate selection.
+
+\paragraph{RIR-onset alignment and policy interpretation.}
+The four masks operate on absolute lag intervals,
+with the first covering 0--5\,ms. Free-field calculations
+and a separate onset diagnostic indicate that direct
+arrivals may fall outside this interval when propagation
+delay is retained. However, the diagnostic uses newly
+generated rooms rather than the exact evaluation RIRs.
+The simulation implementation must therefore be checked
+to determine whether the evaluation RIRs are shifted,
+cropped, or delay-compensated. Until this is verified,
+the four heads should be interpreted as operating on
+fixed lag regions, not as confirmed direct, early, late,
+and tail components. If delays are retained, an
+onset-aware prior and revised region definitions would
+require a new end-to-end evaluation.
+
+\paragraph{Reward scaling and candidate selection.}
+The re-reverberation loss is an unnormalized squared
+error whose scale depends on episode energy and length;
+the final episode may also be shorter than the nominal
+0.5\,s. Consequently, the reported coefficients are
+empirical settings rather than scale-invariant relative
+weights. Exact reproduction also requires the numerical
+value of $S_{\max}$. Candidate SRMR scores are calculated
+on individual episode blocks, making cross-episode
+selection sensitive to phonetic content and speech
+activity. Rescoring all candidates over the full
+utterance would provide more consistent comparisons,
+but was not used in the reported experiments.
+
+\paragraph{Modelling assumptions and filter support.}
+The acoustic path is modelled as a causal, time-invariant
+filter of practitioner-selected length $L$, initialized
+using a broadband exponential decay. Time-varying rooms,
+strong room modes, near-field effects, frequency-dependent
+decay, and non-shoebox geometries are not explicitly
+represented. Although the final filter is not constrained
+to remain exponential, its robustness to prior mismatch
+has not been established. A single broadband decay rate
+may also be restrictive when decay varies across frequency.
+
+Moreover, changing $L$ affects both the RIR used to
+generate the observation and the estimator dimension.
+The reported filter-length comparison therefore does
+not isolate estimator support under identical observations.
+Because the RIR is truncated before convolution, omitted
+taps do not contribute residual reverberation to the
+simulated signal. A controlled support study should
+instead generate all observations using a common
+full-length RIR and vary only the estimator support.
+
+\paragraph{Policy architecture and reproducibility.}
+The ablations compare RL-only, gradient-only, and hybrid
+configurations, but do not include a frozen randomly
+initialized actor, a fixed stochastic policy, or a
+randomized-action control. The hybrid advantage therefore
+cannot be attributed solely to learned policy parameters.
+Reproduction also requires clarification of the action-head
+dimensionality, variable-length state handling, projection
+and zero-norm safeguards, actor--critic loss coefficients,
+minibatch configuration, update epochs, advantage
+normalization, and terminal bootstrapping. These details
+should be verified against the released implementation.
+
+\paragraph{Baselines, evaluation, and statistical limitations.}
+The LMS description does not fully specify its desired
+response, regressor, prediction delay, or the relationship
+between its adaptive output and the enhanced waveform.
+Its reproducibility as a blind adaptive baseline therefore
+requires implementation-level clarification. For
+output-only methods, DRR is obtained from an effective
+response fitted using the clean reference and is not
+equivalent to DRR calculated from an estimated acoustic RIR.
+
+The evaluation is limited to image-source RIRs and
+20 TIMIT speakers; measured RIRs, real recordings, and
+varied noise levels are not considered. RemixIT and
+BUDDy use released checkpoints without retraining.
+Although BUDDy also addresses blind dereverberation,
+it relies on a pretrained clean-speech prior. Thus,
+the comparison concerns different strategies for
+blind estimation rather than the general value of
+blind processing.
+
+The reported means are descriptive. Room-wise standard
+deviations and conditional confidence intervals do not
+establish paired differences between methods. Moreover,
+the 600 room--length--seed combinations are not
+independent because rooms and utterances recur across
+experimental conditions. A room-clustered paired
+bootstrap or hierarchical model would provide a more
+appropriate basis for formal comparisons.
+
+Similarly, the RTF results are based on one timing run
+per method and are insufficient to establish a general
+computational advantage. Repeated measurements with
+appropriate warm-up and synchronization, summarized
+across utterances and filter lengths, are needed.
+Broader claims will require onset verification,
+measured-room experiments, reward-scale controls,
+policy-learning ablations, full-utterance candidate
+selection, paired statistical comparisons, and
+repeated timing measurements.
+
+%==========================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+This paper introduced Neural-Exp, a physics-informed
+test-time reinforcement learning framework for blind
+single-channel speech dereverberation. Its central
+contribution is to formulate dereverberation as
+utterance-specific estimation and refinement of an
+explicit latent RIR, rather than relying on an
+offline pretrained speech-enhancement model.
+The framework operates directly on the reverberant
+observation without requiring paired clean--reverberant
+training data, clean-speech references, or a known
+RIR during optimization and candidate selection.
+
+Neural-Exp combines a blind RT60-informed exponential
+initialization, a four-head policy for bounded updates
+over fixed RIR lag intervals, projected-gradient
+refinement, and non-intrusive test-time objectives.
+Both policy and value parameters are adapted online
+for each utterance, providing an alternative to
+blind dereverberation approaches that rely on
+pretrained generative speech priors.
+
+On simulated TIMIT data, Neural-Exp achieves mean DRR,
+PESQ, and STOI scores of 8.5\,dB, 2.32, and 0.69,
+respectively. Although these results are numerically
+higher than those of the evaluated reference methods,
+the margins over BUDDy are small and have not been
+tested for statistical significance. The results
+therefore characterize the proposed estimation
+procedure under the simulated conditions rather
+than establish general performance superiority.
+
+Overall, Neural-Exp provides a blind, per-utterance
+RIR-optimization framework that combines
+physics-informed initialization, structured policy
+updates, and unsupervised signal-based refinement.
+Its effectiveness and robustness in real acoustic
+environments, particularly under RIR-onset mismatch
+and broader acoustic conditions, remain to be
+established.
+
+%==========================================================================
+% Bibliography
+%==========================================================================
+% The bibliography is omitted with a warning if references.bib
+% is not supplied.
+
+\IfFileExists{references.bib}{%
+  {\small
+  \bibliographystyle{IEEEtran}
+  \bibliography{references}}
+}{%
+  \PackageWarningNoLine{Neural-Exp}{references.bib not found; bibliography omitted}}
+
+%==========================================================================
+\appendix
+
+%==========================================================================
+\section{Reproducibility Details}
+\label{app:repro}
+%==========================================================================
+
+This appendix summarizes the implementation, simulation,
+baseline, and evaluation settings. Unspecified implementation
+details are explicitly identified rather than inferred.
+
+%--------------------------------------------------------------------------
+\subsection{Code and Execution Environment}
+%--------------------------------------------------------------------------
+
+Code is available at \url{https://github.com/ShahabP/CPH},
+including Neural-Exp, test-time optimization (TTO) variants,
+baselines, and simulation/evaluation scripts. TIMIT is
+licensed by LDC and is not redistributed. RemixIT and
+BUDDy use the authors' released checkpoints without
+retraining or fine-tuning.
+
+\begin{table}[!t]
+\centering
+\caption{Execution environment and software requirements.}
+\label{tab:env}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}p{3.2cm}p{12cm}@{}}
+\toprule
+\textbf{Item} & \textbf{Specification} \\
+\midrule
+Hardware & NVIDIA T4 GPU \\
+
+Deep learning &
+\texttt{torch}$\geq$2.0.0;
+\texttt{torchaudio}$\geq$2.0.0 \\
+
+Audio and numerical processing &
+\texttt{librosa}$\geq$0.10.0;
+\texttt{soundfile}$\geq$0.12.0;
+\texttt{scipy}$\geq$1.10.0;
+\texttt{numpy}$\geq$1.24.0;
+\texttt{scikit-learn}$\geq$1.3.0;
+\texttt{pandas}$\geq$2.0.0 \\
+
+Reinforcement learning &
+\texttt{gymnasium}$\geq$0.28.0;
+\texttt{stable-baselines3}$\geq$2.0.0 \\
+
+Logging and visualization &
+\texttt{tensorboard}$\geq$2.12.0;
+\texttt{wandb}$\geq$0.15.0;
+\texttt{matplotlib}$\geq$3.6.0;
+\texttt{seaborn}$\geq$0.12.0;
+\texttt{tqdm}$\geq$4.65.0;
+\texttt{pyyaml}$\geq$6.0 \\
+
+Testing and code quality &
+\texttt{pytest}$\geq$7.3.0;
+\texttt{pytest-cov}$\geq$4.0.0;
+\texttt{black}$\geq$23.0.0;
+\texttt{flake8}$\geq$6.0.0;
+\texttt{mypy}$\geq$1.3.0;
+\texttt{pre-commit}$\geq$3.3.0 \\
+
+Acoustic simulation and baselines &
+\texttt{pyroomacoustics}~\cite{scheibler2018pyroomacoustics},
+\texttt{nara\_wpe}~\cite{drude2018narawpe},
+and official BUDDy and RemixIT releases \\
+
+Repetitions & Three independent random seeds \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%--------------------------------------------------------------------------
+\subsection{Data Generation and Experimental Grid}
+%--------------------------------------------------------------------------
+
+Reverberant observations are generated by convolving
+TIMIT speech with image-source room impulse responses
+(RIRs)~\cite{allen1979image} using
+\texttt{pyroomacoustics}~\cite{scheibler2018pyroomacoustics}.
+
+\begin{table}[!t]
+\centering
+\caption{Speech, room simulation, and experimental configuration.}
+\label{tab:app_data}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}p{3.5cm}p{11.7cm}@{}}
+\toprule
+\textbf{Parameter} & \textbf{Setting} \\
+\midrule
+Speech corpus &
+TIMIT~\cite{garofolo1993timit}; 100 utterances,
+20 speakers (five per speaker) \\
+
+Sampling rate & 16\,kHz \\
+
+Room model & Shoebox rooms; image-source method \\
+
+Number of rooms & 50 \\
+
+Room dimensions &
+Width: 3--40\,m; depth: 2.5--25\,m;
+height: 2--15\,m \\
+
+Wall absorption & $\mathcal U(0.1,0.7)$ \\
+
+Source--receiver distance & 1--8\,m \\
+
+RT60 range & 0.1--1.5\,s \\
+
+Room categories &
+Small office ($n=11$), medium room ($n=12$),
+large room ($n=13$), concert hall ($n=7$),
+cathedral ($n=7$) \\
+
+Filter lengths &
+$L\in\{4096,8192,16384,32768\}$ samples
+(0.256--2.048\,s) \\
+
+RIR truncation &
+To $L$ samples using a 10-ms half-Hann fade-out \\
+
+Random seeds & Three per room--length configuration \\
+
+Total configurations & $50\times4\times3=600$ \\
+
+Episode duration &
+0.5\,s; $E=\lceil T_{\mathrm{utt}}/0.5\rceil$ episodes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The reference RIR is truncated before observation
+generation. Thus, changing $L$ changes both the
+simulated observation and estimator dimension; the
+filter-length experiment is not a fixed-input support
+comparison. The direct-path convention (preserved,
+cropped, or delay-compensated) requires verification
+from the simulation code. Accordingly, policy masks
+are interpreted as absolute lag intervals, not
+necessarily as direct, early, late, and tail components.
+
+%--------------------------------------------------------------------------
+\subsection{Neural-Exp Hyperparameters}
+%--------------------------------------------------------------------------
+
+Table~\ref{tab:hyper} summarizes the numerical settings
+used by Neural-Exp.
+
+\begin{table}[!t]
+\centering
+\caption{Neural-Exp hyperparameters.}
+\label{tab:hyper}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.08}
+\begin{tabular}{@{}p{2.5cm}p{3.3cm}p{2.2cm}p{7.2cm}@{}}
+\toprule
+\textbf{Group} & \textbf{Parameter} & \textbf{Symbol} &
+\textbf{Value} \\
+\midrule
+\multicolumn{4}{@{}l}{\textbf{Signal and episodes}}\\
+
+Sampling rate & Sampling frequency & $f_s$ & 16\,kHz \\
+
+Filter support & Filter length & $L$ &
+4096, 8192, 16384, 32768 samples \\
+
+Episode length & Duration & $T_{\mathrm{ep}}$ &
+0.5\,s; left context: $L-1$ samples \\
+
+Optimization & Steps per episode & $K_e$ & 15 \\
+
+\midrule
+\multicolumn{4}{@{}l}{\textbf{State and action}}\\
+
+STFT & Window / hop / FFT & --- &
+32-ms Hann / 50\% / 512 \\
+
+State features & Representation & $\phi$ &
+Log-magnitude STFT; per-episode mean normalization \\
+
+Policy regions & Number of heads & $M$ & 4 \\
+
+Lag intervals & Region boundaries & --- &
+$[0,5)$, $[5,50)$, $[50,200)$,
+$[200\,\mathrm{ms},L/f_s)$ \\
+
+\midrule
+\multicolumn{4}{@{}l}{\textbf{Filter update and projection}}\\
+
+RL step scale & Policy update & $\rho$ & 1 \\
+
+Gradient step & Step size & $\eta$ & $5\times10^{-3}$ \\
+
+Action clipping & Relative threshold & $\tau_0$ & 0.1 \\
+
+Feasible set & Filter constraint & $\mathcal C$ &
+Causal, unit-$\ell_2$-norm filters \\
+
+\midrule
+\multicolumn{4}{@{}l}{\textbf{Prior and inverse filtering}}\\
+
+Decay rate & Exponential prior & $\lambda_{\mathrm d}$ &
+$3\ln(10)/(\widehat{\mathrm{RT}}_{60}f_s)$ \\
+
+RT60 estimation & Blind estimator & --- &
+Decay-rate estimator~\cite{ratnam2003blind} \\
+
+Regularization & Noise-floor estimate & $\epsilon_{\mathrm W}$ &
+Lowest-energy 10\% of frames; floor $10^{-6}$ \\
+
+RIR truncation & Fade-out & --- & 10-ms half-Hann \\
+
+\midrule
+\multicolumn{4}{@{}l}{\textbf{Reward and TTO objective}}\\
+
+SRMR & Reward weight & $\alpha$ & 0.60 \\
+
+LP residual & Reward weight & $\beta_{\mathrm{lpc}}$ & 0.15 \\
+
+Re-reverberation & Reward weight & $\beta_{\mathrm{rec}}$ &
+0.25 ($1-\alpha-\beta_{\mathrm{lpc}}$) \\
+
+Reward shaping & Potential coefficient & $\kappa$ & 0.1 \\
+
+TTO objective & $(w_{\mathrm{rec}},w_{\mathrm{lpc}})$ &
+--- & $(1.0,0.15)$ \\
+
+LP residual & Order / stabilizer &
+$(P,\epsilon_{\mathrm{LPC}})$ & $(10,10^{-8})$ \\
+
+SRMR scaling & Normalization constant & $S_{\max}$ &
+Fixed across conditions; numerical value to be confirmed \\
+
+\midrule
+\multicolumn{4}{@{}l}{\textbf{Policy and learning}}\\
+
+State encoder & Architecture & --- &
+Two FC layers; 512 ReLU units; layer normalization \\
+
+Actor & Architecture & --- &
+Four heads; two-layer MLP; 128 hidden units per head \\
+
+Action distribution & Fixed standard deviation & $\sigma$ & 0.01 \\
+
+Critic & Architecture & --- & 256-unit ReLU MLP \\
+
+Optimization & Optimizer / learning rate & --- &
+Adam / $2\times10^{-4}$ \\
+
+Gradient clipping & Maximum gradient norm & --- & 0.5 \\
+
+Discounting & Discount / GAE parameter &
+$(\gamma,\lambda_{\mathrm{GAE}})$ & $(0.99,0.95)$ \\
+
+Entropy & Entropy coefficient & --- & 0.01 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The actor is initialized with near-zero action means;
+the critic is randomly initialized with zero output
+bias. Both are learned from scratch for each utterance
+and carried across its episodes. One actor--critic
+update is performed per episode using the 15 rollout
+transitions. Since $\sigma$ is fixed, the entropy
+bonus is constant and does not affect the policy gradient.
+
+At 16\,kHz, the four lag regions contain 80, 720,
+2400, and $L-3200$ taps, respectively. The implementation
+details requiring confirmation are summarized in
+Table~\ref{tab:unresolved}.
+
+\begin{table}[!t]
+\centering
+\caption{Implementation details requiring code-level verification.}
+\label{tab:unresolved}
+\footnotesize
+\begin{tabular}{@{}p{4.2cm}p{10.8cm}@{}}
+\toprule
+\textbf{Component} & \textbf{Unspecified detail} \\
+\midrule
+Policy action &
+Whether each head outputs a full-length masked vector
+or a compact region-specific vector \\
+
+State input &
+Mapping of variable-length STFT features and different
+filter lengths to fixed-size network inputs \\
+
+Projection &
+Numerical projection routine and zero-norm safeguard \\
+
+Actor--critic &
+Loss coefficients, minibatch size, update epochs,
+and advantage normalization \\
+
+Episode handling &
+Terminal-state and value-bootstrap conventions \\
+
+Reward &
+Numerical value of the fixed SRMR normalization constant
+$S_{\max}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%--------------------------------------------------------------------------
+\subsection{Reference Methods}
+\label{app:baselines}
+%--------------------------------------------------------------------------
+
+All methods operate at 16\,kHz on the same reverberant
+observations. Table~\ref{tab:baseline_summary} summarizes
+the principal baseline settings.
+
+\begin{table}[!t]
+\centering
+\caption{Reference-method configurations.}
+\label{tab:baseline_summary}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{2.8cm}p{12.2cm}@{}}
+\toprule
+\textbf{Method} & \textbf{Configuration} \\
+\midrule
+Spectral subtraction
+~\cite{boll1979suppression,lebart2001new} &
+Polack exponential late-reverberation model
+~\cite{polack1988transmission};
+blind RT60 estimate; $\zeta=3\ln(10)/\mathrm{RT}_{60}$;
+spectral floor $\varepsilon_{\mathrm{ss}}=0.1$
+($\approx-20$\,dB); 32-ms STFT, 16-ms hop,
+512-point FFT. \\
+
+Wiener filtering
+~\cite{lim1979enhancement} &
+Decision-directed a priori SNR~\cite{ephraim1984speech};
+$\alpha_{\mathrm{dd}}=0.98$; disturbance PSD from the
+lowest-energy 10\% of frames; same STFT settings as
+spectral subtraction. \\
+
+LMS adaptive filtering
+~\cite{haykin2008adaptive} &
+Filter length $L/4$; unit-impulse initialization;
+$\mu=0.01$; power-normalized update
+$\mathbf w\leftarrow\mathbf w+
+\mu e\mathbf u/(\epsilon+\|\mathbf u\|_2^2)$. \\
+
+WPE~\cite{nakatani2010speech} &
+\texttt{nara\_wpe}~\cite{drude2018narawpe};
+10 taps; delay 3 frames; 3 iterations; STFT size 512,
+hop 128; statistics mode ``full''. \\
+
+RemixIT~\cite{tzinis2022remixit} &
+Official pretrained teacher--student checkpoint;
+bootstrapped mixture training; inference without
+retraining or fine-tuning on evaluation data. \\
+
+BUDDy~\cite{moliner2024buddy} &
+Official pretrained NCSN++M diffusion checkpoint;
+clean-speech prior trained on VCTK; compressed-STFT
+measurement consistency; default reverse-diffusion
+configuration. \\
+
+Oracle-RIR &
+Regularized inverse filtering using the true simulated
+RIR truncated to $L$ and the same regularization rule
+as Neural-Exp. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The LMS desired-response construction, regressor,
+prediction delay, and mapping to the enhanced output
+are not specified and require implementation-level
+verification. Its reported results are therefore
+retained but cannot be independently reproduced from
+the manuscript alone.
+
+\paragraph{BUDDy configuration.}
+The detailed reported BUDDy settings are listed in
+Table~\ref{tab:buddy_config}.
+
+\begin{table}[!t]
+\centering
+\caption{Reported BUDDy configuration.}
+\label{tab:buddy_config}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{3.2cm}p{11.8cm}@{}}
+\toprule
+\textbf{Component} & \textbf{Parameters} \\
+\midrule
+Score model &
+Unconditional NCSN++M; 27.8\,M parameters;
+clean VCTK training data \\
+
+Measurement model &
+Compressed-STFT consistency likelihood;
+magnitude power $2/3$ \\
+
+RIR representation &
+$A'_{n,b}=w_be^{-\alpha_bn}$; free subband phases;
+minimum-phase projection; unit direct path at the first sample \\
+
+STFT operator &
+32-ms Hann window; 8-ms hop; 50\% zero-padding;
+$K=513$ frequency bins; $N_{\mathrm h}=100$ frames (800\,ms) \\
+
+Frequency bands &
+$B=26$; 125\,Hz over 0--1\,kHz;
+250\,Hz over 1--3\,kHz; 500\,Hz over 3--8\,kHz \\
+
+Band constraints &
+$w_b$: 0--40\,dB; $\alpha_b$: 0.5--28 \\
+
+RIR optimization &
+Adam; learning rate 0.1; $\beta_1=0.9$;
+$\beta_2=0.99$; $N_{\mathrm{its}}=10$ iterations
+per diffusion step \\
+
+Data scaling &
+$\sigma_{\mathrm{data}}=5\times10^{-2}$ \\
+
+Diffusion schedule &
+$T_{\max}=0.5$; $T_{\min}=10^{-4}$; $N=200$;
+Karras discretization; warping $\rho=10$ \\
+
+Sampler &
+Second-order stochastic Euler--Heun;
+$S_{\mathrm{churn}}=50$; prior scaling $\zeta'=0.5$ \\
+
+Noise regularization &
+Annealed from $5\times10^{-4}$ to $10^{-2}$ \\
+
+Initialization &
+WPE output: 5 iterations; 50-frame filter; 2-frame
+delay; 8-ms hop; Gaussian noise with standard deviation
+$T_{\max}$ \\
+
+Score-model training &
+Adam; learning rate $10^{-4}$; effective batch size 16;
+190k steps; EMA decay 0.999; 4-s segments \\
+
+Inference &
+Authors' pretrained checkpoint; official default number
+of reverse-diffusion steps \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The checkpoint identifier and exact inference configuration
+should be archived for exact reproduction.
+
+%--------------------------------------------------------------------------
+\subsection{Metric Implementations and Statistical Reporting}
+%--------------------------------------------------------------------------
+
+Table~\ref{tab:app_metrics} summarizes the evaluation conventions.
+
+\begin{table}[!t]
+\centering
+\caption{Evaluation metrics and reporting conventions.}
+\label{tab:app_metrics}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}p{3cm}p{12cm}@{}}
+\toprule
+\textbf{Metric} & \textbf{Definition and implementation} \\
+\midrule
+DRR~\cite{zahorik2002drr} &
+Energy within $\pm2.5$\,ms of the principal RIR peak
+divided by the energy in the remainder, expressed in dB. \\
+
+NPM~\cite{thomas2010supervised} &
+Scale-adjusted RIR error as defined in Eq.~\eqref{eq:npm};
+more negative values indicate smaller misalignment. \\
+
+PESQ~\cite{rix2001perceptual} &
+Computed against clean reference speech for evaluation only. \\
+
+STOI~\cite{taal2011algorithm} &
+Computed against clean reference speech for evaluation only. \\
+
+Output-only DRR &
+Effective response fitted by
+$g^\star=\arg\min_g\|\widehat{x}_{\mathrm{out}}-x*g\|_2^2$.
+Clean speech is used only for evaluation; resulting DRR
+is a simulation-only surrogate. \\
+
+RTF &
+Wall-clock processing time divided by utterance duration;
+measured on an NVIDIA T4. \\
+
+Statistical reporting &
+Descriptive means; no paired significance tests.
+Room-wise confidence intervals use rounded summaries
+and assume independent room-level observations. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The reported RTF values are 0.9 for Neural-Exp and
+6.2 for BUDDy, based on single timing runs without
+controlled repetition. Processing cost depends on
+utterance duration, episode count, and filter length,
+including the $L-1$ left-context samples processed
+per episode.
+
+The confidence intervals in Table~\ref{tab:room_confidence_intervals}
+are marginal rather than paired between-method intervals.
+Since rooms and utterances recur across filter lengths
+and seeds, the 600 configurations are not independent.
+A room-clustered paired bootstrap or hierarchical analysis
+is preferable for formal comparisons. Repeated timing
+measurements should include documented warm-up and
+synchronization and be summarized across utterances
+and filter lengths.
+
+For archival reproducibility, the repository commit,
+checkpoint hashes, configuration files, and room/RIR
+metadata should also be recorded.
+
+\end{document}

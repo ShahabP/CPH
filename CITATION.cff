@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "Please cite the associated manuscript when using this software."
+title: "Neural-Exp: Physics-Informed Test-Time Reinforcement Learning for Blind Single-Channel Speech Dereverberation"
+authors:
+  - family-names: Pasha
+    given-names: Shahab
+  - family-names: Ritz
+    given-names: Christian
+version: 0.1.0
+type: software

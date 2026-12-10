@@ -1,160 +1,243 @@
-# Reinforcement Learning for Room Impulse Response Estimation
+# Neural-Exp
 
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+**Physics-Informed Test-Time Reinforcement Learning for Blind Single-Channel Speech Dereverberation**
 
-A reinforcement learning system for extracting room impulse responses (RIRs) from reverberant speech through iterative blind dereverberation.
+Reference implementation and experiment scaffolding for the manuscript by Shahab Pasha and Christian Ritz.
 
-## 🎯 Key Achievement
+> **Reproducibility status:** this repository is an implementation baseline built from the manuscript supplied with the project. It is not yet a verified reproduction of the authors' reported numerical results. The paper leaves several implementation-critical items unspecified. Those are made configurable and are listed in [`docs/REPRODUCIBILITY_GAPS.md`](docs/REPRODUCIBILITY_GAPS.md). In particular, the reported SRMR normalization constant, exact blind RT60 estimator implementation, policy output dimensionality, and actor--critic training details must be confirmed against the experiment code before using this repository to substantiate paper results.
 
-**Neural-Exponential_Decay method achieves 17.2-19.2 dB DRR** across all RIR lengths, significantly exceeding the 7 dB target.
+## What is implemented
 
-## 📊 Results Overview
+- Exponential-decay RIR initialization using the manuscript's RT60-to-decay-rate formula.
+- Four fixed lag regions: `[0, 5) ms`, `[5, 50) ms`, `[50, 200) ms`, and `[200 ms, L/fs)`.
+- Causal unit-$\ell_2$-norm projection with a zero-norm safeguard.
+- Full-RIR-support frequency-domain regularized inverse filtering, with a per-frequency floor estimated from the lowest-energy 10% of short-time frames.
+- Differentiable re-reverberation loss and an LPC residual-concentration term.
+- Hybrid policy-plus-gradient update, episode carry-over, GAE actor--critic update, potential-based reward shaping, and episode-local SRMR iterate selection.
+- TIMIT manifest builder, image-source RIR generation, RIR onset diagnostics, objective metrics, and a grid runner.
+- Classical spectral-subtraction and decision-directed Wiener baselines; optional WPE adapter.
 
-| Method | Avg DRR | Best DRR | Success Rate (≥7 dB) |
-|--------|---------|----------|---------------------|
-| **Neural-Exp_Decay** | **18.47 dB** | **19.19 dB** | **100% (4/4)** ✓ |
-| Neural-Random | 1.64 dB | 2.85 dB | 0% |
-| DQN-Enhanced | -3.47 dB | 6.14 dB | 0% |
-| QN-Enhanced | -3.30 dB | 6.65 dB | 0% |
+The current implementation resolves under-specified architecture details with explicit choices documented below. It does **not** claim those choices reproduce the unavailable original implementation exactly.
 
-**Overall Performance:**
-- Average DRR improvement: 1.69 dB
-- Best single result: 19.19 dB (Neural-exp_decay @ 16ms RIR)
-- Success rate: 16.7% (4/24 method-length combinations ≥7 dB)
+## Repository layout
 
-See [RESULTS_SUMMARY.md](RESULTS_SUMMARY.md) for detailed analysis.
-
-## 🚀 Quick Start
-
-### Installation
-
-```bash
-# Clone repository
-git clone https://github.com/ShahabP/Copenhagen.git
-cd Copenhagen
-
-# Create virtual environment
-python3 -m venv .venv
-source .venv/bin/activate
-
-# Install dependencies
-pip install -e .
-```
-
-### Run Training
-
-```bash
-# Train all enhanced methods (6-8 hours)
-python scripts/train_enhanced.py
-
-# Monitor training progress
-python scripts/monitor_training.py
-
-# Generate result plots
-python scripts/plot_enhanced_results.py
-```
-
-## � Experimental Setup
-
-### Audio Configuration
-- **Sampling Frequency:** 16,000 Hz
-- **RIR Lengths:** 256, 512, 1024, 2048 samples (16, 32, 64, 128 ms)
-- **Speech Duration:** 2.5 seconds per episode
-- **Clean Speech:** Multi-tone synthetic signal (440, 880, 1320 Hz)
-
-### Acoustic Parameters
-- **RT60 Range:** 100-1200 ms (reverberation time)
-  - Small Office: 200 ms
-  - Medium Room: 350 ms
-  - Large Room: 500 ms
-  - Hall: 700 ms
-  - Cathedral: 1200 ms
-- **Room Dimensions:** 4×3.5×2.8 m to 25×20×10 m
-- **Input Speech DRR:** -13 to -15 dB (very heavy reverberation)
-
-### Training Configuration
-- **Episodes:** 300 (quick tests) to 1200 (full training)
-- **Max Iterations per Episode:** 15 dereverberation steps
-- **Random Seeds:** 3 seeds per configuration (42, 123, 456)
-- **Total Trainings:** 15 (5 rooms × 3 seeds)
-
-### Agent Hyperparameters
-
-#### Neural RIR Agent (Best Performance)
-- **Architecture:** Multi-head policy network
-  - Hidden dimension: 1024
-  - Encoder: 3 layers with LayerNorm + ReLU
-  - Specialized heads: Direct sound, early reflections, late reverb, tail decay
-- **Learning Rate:** 2×10⁻⁴ with ReduceLROnPlateau scheduler
-- **Discount Factor (γ):** 0.99
-- **Optimizer:** Adam with weight decay 1×10⁻⁵
-- **Exploration:** Gaussian noise (σ=0.01)
-
-#### Deep Q-Network (DQN)
-- **Network:** [768, 512, 256, 128] hidden layers
-- **Learning Rate:** 5×10⁻⁴
-- **Replay Buffer:** 50,000 transitions
-- **Batch Size:** 64
-- **ε-greedy:** ε₀=1.0, decay=0.9975, εₘᵢₙ=0.01
-
-#### Q-Learning (QN)
-- **State Space:** 7 features with 5-10 bins each
-- **Action Space:** 12 discrete actions
-- **Learning Rate:** 0.15
-- **ε-greedy:** ε₀=1.0, decay=0.9975, εₘᵢₙ=0.01
-
-### Performance Metrics
-- **Primary:** DRR Gain (dB) - Direct-to-Reverberant Ratio
-- **Secondary:** RIR Correlation with ground truth
-- **Success Criterion:** DRR ≥ 7 dB
-- **Target Achievement:** Neural agent: 14.0-23.8 dB (+23.1 to +34.3 dB improvement)
-
-### Computational Requirements
-- **Training Time:** ~2 minutes per 300-episode training
-- **GPU:** Recommended but optional (CPU compatible)
-- **Memory:** ~2-4 GB RAM per training
-- **Total Experiment Time:** ~45-60 minutes for full room dimension study
-
-For detailed configuration tables, see [docs/method_configurations.md](docs/method_configurations.md).
-
-## �📁 Project Structure
-
-```
-Copenhagen/
-├── src/
-│   ├── audio_processing/         # Audio feature extraction, DRR computation
-│   ├── rl_framework/             # RL environment, QN/DQN agents
-│   └── neural_rir_agent.py       # Neural policy agent (BEST)
+```text
+Neural-Exp/
+├── .github/workflows/tests.yml
+├── configs/
+│   ├── paper.yaml              # manuscript defaults; requires SRMR_MAX
+│   └── smoke.yaml              # quick software test; proxy reward only
+├── data/
+│   ├── README.md
+│   └── timit_manifest.example.csv
+├── docs/
+│   ├── BASELINES.md
+│   ├── EXPERIMENT_PROTOCOL.md
+│   ├── METHOD_MAPPING.md
+│   └── REPRODUCIBILITY_GAPS.md
+├── outputs/                    # ignored run artifacts
+├── paper/
+│   ├── manuscript.tex
+│   └── README.md
+├── reports/
+│   └── manuscript_reported_results.csv
 ├── scripts/
-│   ├── train_enhanced.py         # Main training script
-│   ├── plot_enhanced_results.py  # Generate plots
-│   └── monitor_training.py       # Track progress
-├── experiments/
-│   ├── rir_length_enhanced/      # Enhanced training results
-│   └── *.png                     # Performance plots
-└── RESULTS_SUMMARY.md            # Detailed analysis
+│   ├── build_timit_manifest.py
+│   ├── check_rir_onset.py
+│   ├── generate_room_grid.py
+│   ├── run_benchmark.py
+│   ├── run_dereverberation.py
+│   └── run_smoke_test.py
+├── src/neural_exp/
+│   ├── audio.py
+│   ├── baselines.py
+│   ├── config.py
+│   ├── dataset.py
+│   ├── features.py
+│   ├── metrics.py
+│   ├── objectives.py
+│   ├── optimizer.py
+│   ├── policy.py
+│   ├── rir.py
+│   ├── rt60.py
+│   └── simulation.py
+└── tests/
 ```
 
-## 🔬 Key Findings
+## Installation
 
-### ✅ What Works
+Python 3.10 or later is required. For a CUDA-enabled PyTorch build, use the installation selector at <https://pytorch.org/get-started/locally/> rather than assuming one CUDA wheel works on every machine.
 
-1. **Neural-Exponential_Decay:** Consistently achieves 24-27 dB
-2. **Exponential initialization:** Provides crucial physical prior
-3. **Enhanced capacity:** 1024 hidden dim enables better learning
+```bash
+python -m venv .venv
+# Linux/macOS
+source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
 
-### ❌ What Doesn't Work
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev,simulation,evaluation]"
+```
 
-1. **Tabular Q-learning (QN):** Unsuitable for continuous RIR outputs
-2. **Deep Q-Networks (DQN):** Struggle despite deeper architecture
-3. **Random initialization:** Poor results even with neural agent
+Install SRMRpy for the paper reward. The manuscript does not state the exact SRMR implementation or scaling constant; the repository uses the upstream SRMRpy interface and requires the normalization constant to be filled in by the authors:
 
-## 📝 License
+```bash
+python -m pip install git+https://github.com/jfsantos/SRMRpy
+```
 
-This project is licensed under the MIT License.
+The TIMIT corpus is licensed by the Linguistic Data Consortium and is **not** included. Obtain it under the applicable licence and point the scripts to the local corpus directory.
 
----
+## Quick software check
 
-**Last Updated:** November 26, 2025  
-**Best Result:** 19.19 dB DRR (Neural-Exponential_Decay @ 16ms RIR)
+The smoke test runs on a synthetic signal. It uses a simple proxy score solely to test code paths; this proxy is **not SRMR** and must not be used for experiments or paper claims.
+
+```bash
+python scripts/run_smoke_test.py
+pytest
+```
+
+Expected smoke-test message:
+
+```text
+Smoke test passed (proxy reward; not a paper result).
+```
+
+## Enhance one reverberant recording
+
+First, edit `configs/paper.yaml` and set `reward.srmr_max` to the constant used in the reported experiments. Without that value, paper-mode training deliberately stops rather than silently choosing a scale.
+
+```bash
+python scripts/run_dereverberation.py \
+  --input path/to/reverberant.wav \
+  --config configs/paper.yaml \
+  --filter-length 16384 \
+  --output-dir outputs/example
+```
+
+The output directory contains:
+
+- `enhanced.wav`: full-utterance inverse-filtered speech using the selected RIR;
+- `estimated_rir.npy`: selected unit-norm RIR estimate;
+- `history.json`: per-step reward and objective diagnostics;
+- `run_metadata.json`: settings, selection result, RT60 estimate, and RTF.
+
+The RT60 estimator called by default is a transparent energy-decay heuristic. It is not asserted to be the exact Ratnam et al. implementation cited in the manuscript. Pass `--rt60` only for controlled diagnostics; doing so bypasses the blind estimator.
+
+## Build a TIMIT manifest
+
+```bash
+python scripts/build_timit_manifest.py \
+  --timit-root /path/to/TIMIT \
+  --output data/timit_manifest.csv \
+  --speakers 20 \
+  --utterances-per-speaker 5
+```
+
+This creates a deterministic selection of 20 speakers and five sorted utterances per speaker. The manuscript does not list the exact 100 file IDs, so this generated manifest is **not guaranteed to match the paper's sample**. Archive the actual manifest used in any new experiment.
+
+## Generate simulated rooms and RIRs
+
+```bash
+python scripts/generate_room_grid.py \
+  --config configs/paper.yaml \
+  --output-dir data/generated_rooms \
+  --rooms 50
+```
+
+The default generator saves one RIR per room index and seed, and records dimensions, absorption, source/microphone coordinates, measured Schroeder T60, and peak-versus-geometric delay. It uses the image-source model in `pyroomacoustics` and retains the generated delay by default. Exact room-class construction and the main-grid RIR truncation/alignment convention still require verification.
+
+## Run the experiment grid
+
+After preparing TIMIT and room data and setting `reward.srmr_max`:
+
+```bash
+python scripts/run_benchmark.py \
+  --config configs/paper.yaml \
+  --timit-root /path/to/TIMIT \
+  --manifest data/timit_manifest.csv \
+  --rooms-dir data/generated_rooms \
+  --output reports/neural_exp_results.csv
+```
+
+For a short check, use `--max-utterances 1 --max-rooms 1 --filter-lengths 4096`. The manuscript-scale grid can be expensive: 20,000 utterance-room-length runs per seed set if all 100 utterances are crossed with 50 rooms and four lengths, and 60,000 runs across three seeds. Store machine, package versions, manifests, room metadata, checkpoints (if any), and the exact YAML alongside results.
+
+## Reward and inverse filtering
+
+The per-step reward is
+
+\[
+r_k = 0.60\,\Delta\widetilde{\mathrm{SRMR}}_k
++0.15\,\Delta S_{\mathrm{lpc},k}
+-0.25\,\Delta\mathcal L_{\mathrm{rec},k},
+\]
+
+with potential shaping
+
+\[
+r'_k=r_k+0.1\left(0.99\Phi(s_{k+1})-\Phi(s_k)\right),
+\quad \Phi(s)=\widetilde{\mathrm{SRMR}}(\hat{x}(s)).
+\]
+
+The TTO objective is
+
+\[
+\mathcal L_{\mathrm{TTO}} = \mathcal L_{\mathrm{rec}} - 0.15 S_{\mathrm{lpc}}.
+\]
+
+For inverse filtering, the implementation uses a zero-padded whole-utterance FFT of length at least `N + L - 1`, so that all L RIR taps are represented. The 512-point Hann STFT is used for state features and for estimating the low-energy spectral floor, which is interpolated to the full inverse-filter grid. This choice is explicit because the manuscript does not state the inverse-filter transform length.
+
+**Implementation note:** the gradient in `optimizer.py` differentiates both the re-reverberation term and the LPC term through the STFT inverse filter. The manuscript's printed gradient expression shows only the re-reverberation derivative; the authors should confirm whether the LPC gradient was intended to be included or detached in the original experiments.
+
+## Evaluation metrics
+
+- RIR DRR uses a `±2.5 ms` window around the principal RIR peak.
+- NPM is scale-adjusted using the least-squares projection scalar.
+- PESQ and STOI are evaluation-only and require optional packages.
+- SRMR is an optimization/selection quantity and is not presented as an independent outcome.
+- The code includes an effective-response fitting utility for output-only methods, but does not use it in the Neural-Exp path.
+
+See [`docs/METHOD_MAPPING.md`](docs/METHOD_MAPPING.md), [`docs/EXPERIMENT_PROTOCOL.md`](docs/EXPERIMENT_PROTOCOL.md), [`docs/BASELINES.md`](docs/BASELINES.md), and [`docs/VALIDATION.md`](docs/VALIDATION.md) before interpreting benchmark output.
+
+## Baseline status
+
+Spectral subtraction and decision-directed Wiener filtering are implemented as transparent conventional baselines, but their exact paper configuration needs to be checked. WPE is an optional `nara-wpe` adapter. LMS is intentionally not implemented as a blind adaptive baseline because the manuscript does not define its desired response, regressor, or output mapping. RemixIT and BUDDy require pinned official checkpoints and inference repositories; the repository does not substitute unrelated pretrained models.
+
+## Reported manuscript results
+
+`reports/manuscript_reported_results.csv` records the aggregate table values printed in the manuscript. These are transcribed reference values, **not outputs produced by this repository**. Do not use them as an automated regression-test target until the exact data selection, RIRs, estimator, baseline checkpoints, and aggregation code have been verified.
+
+## Paper source
+
+`paper/manuscript.tex` is the manuscript text provided for this project. The supplied source did not include `references.bib`, `RIR_Revolution.png`, or `room_dimensions_comparison.png`; the LaTeX file therefore retains its missing-figure/bibliography safeguards. Add the authors' verified bibliography and figure assets before compiling a camera-ready version.
+
+## Current limitations
+
+The major implementation gaps are collected in [`docs/REPRODUCIBILITY_GAPS.md`](docs/REPRODUCIBILITY_GAPS.md). Do not describe this repository as an exact reproduction until those items have been checked against the original experiment code and the complete manuscript-scale benchmark has been rerun.
+
+## Citation
+
+```bibtex
+@article{pasha_neural_exp,
+  title   = {Physics-Informed Test-Time Reinforcement Learning for Blind Single-Channel Speech Dereverberation},
+  author  = {Pasha, Shahab and Ritz, Christian},
+  note    = {Manuscript; publication details to be added when available}
+}
+```
+
+## Licence
+
+No software licence has been selected in the supplied manuscript materials. Before making the repository public or accepting external contributions, the authors should choose and add an explicit licence. Until then, all rights remain with the copyright holders by default.
+
+## Prepare a GitHub repository
+
+The archive is a source snapshot; it has not been published to GitHub. After creating an empty repository under the authors’ GitHub account, run:
+
+```bash
+git init
+git add .
+git commit -m "Initial Neural-Exp reference implementation"
+git branch -M main
+git remote add origin https://github.com/OWNER/REPOSITORY.git
+git push -u origin main
+```
+
+Replace `OWNER/REPOSITORY` with the destination. The authors should add a chosen software licence and resolve the release checklist in `docs/REPRODUCIBILITY_GAPS.md` before inviting external contributions or describing this as a full reproduction.

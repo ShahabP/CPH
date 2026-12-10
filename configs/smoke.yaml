@@ -1,0 +1,71 @@
+# Software test only. This proxy is NOT the SRMR reward and cannot be used
+# to reproduce or substantiate manuscript results.
+seed: 7
+device: cpu
+
+audio:
+  sample_rate: 16000
+  n_fft: 512
+  win_length: 512
+  hop_length: 256
+  eps: 1.0e-8
+
+rir:
+  filter_lengths: [4096]
+  rt60_min: 0.1
+  rt60_max: 1.5
+  source_distance_min: 1.0
+  source_distance_max: 8.0
+  absorption_min: 0.1
+  absorption_max: 0.7
+  image_source_order: 40
+  fade_ms: 10.0
+  onset_alignment: preserve
+
+optimization:
+  episode_seconds: 0.25
+  steps_per_episode: 2
+  rho: 1.0
+  eta: 0.005
+  clip_fraction: 0.1
+  projection_eps: 1.0e-12
+  rec_weight: 1.0
+  lpc_weight: 0.15
+  lpc_order: 10
+  lpc_eps: 1.0e-8
+
+policy:
+  rir_pool_bins: 64
+  encoder_hidden: 128
+  head_hidden: 64
+  action_bins: 32
+  action_std: 0.01
+  learning_rate: 0.0002
+  max_grad_norm: 0.5
+  gamma: 0.99
+  gae_lambda: 0.95
+  entropy_coef: 0.01
+  critic_coef: 0.5
+  update_epochs: 1
+  normalize_advantage: false
+
+reward:
+  alpha_srmr: 0.60
+  beta_lpc: 0.15
+  beta_rec: 0.25
+  shaping_kappa: 0.1
+  srmr_backend: proxy
+  srmr_max: 1.0
+  srmr_fast: true
+  srmr_normalized: false
+  low_energy_fraction: 0.10
+  inverse_floor: 1.0e-6
+
+simulation:
+  rooms: 1
+  random_seeds: [7]
+  width_range_m: [3.0, 8.0]
+  depth_range_m: [2.5, 8.0]
+  height_range_m: [2.0, 4.0]
+  max_room_attempts: 10
+  common_full_rir_for_support_study: false

@@ -1,0 +1,10 @@
+method,drr_db,pesq,stoi,rtf,family,source_note
+Reverberant input,2.8,1.42,0.48,,Input,Transcribed from manuscript table; not repository-generated
+Spectral subtraction,3.5,1.55,0.50,,Classical,Transcribed from manuscript table; not repository-generated
+Wiener filtering,5.2,1.68,0.53,,Classical,Transcribed from manuscript table; not repository-generated
+LMS,6.1,1.72,0.55,,Adaptive reported,Transcribed from manuscript table; baseline details unresolved
+WPE,6.5,1.85,0.58,,Statistical,Transcribed from manuscript table; not repository-generated
+RemixIT,7.9,2.05,0.62,,Learned,Transcribed from manuscript table; checkpoint details unresolved
+BUDDy,8.1,2.24,0.67,6.2,Diffusion,Transcribed from manuscript table; not repository-generated
+Neural-Exp,8.5,2.32,0.69,0.9,Proposed,Transcribed from manuscript table; not repository-generated
+Oracle-RIR filtering,14.2,3.05,0.86,,Oracle reference,Transcribed from manuscript table; not repository-generated
